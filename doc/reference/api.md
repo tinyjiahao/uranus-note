@@ -42,7 +42,7 @@
 
 ## v13 本机正文协议（本地开发验收）
 
-文件夹和笔记 DTO 均带 `storage: "remote" | "local"`。创建文件夹默认 remote；显式 local 必须携带 `X-Uranus-Local-Protocol: 1`。当前只有 `APP_ENV=development` 允许创建 local 文件夹，生产入口在 P0 验收前关闭。类型不可修改；笔记继承文件夹类型，禁止跨类型移动。
+文件夹和笔记 DTO 均带 `storage: "remote" | "local"`。创建文件夹默认 remote；显式 local 必须携带 `X-Uranus-Local-Protocol: 1`。按用户明确要求，生产也允许创建 local 文件夹；前端仍需勾选风险确认。类型不可修改；笔记继承文件夹类型，禁止跨类型移动。
 
 所有 local 写入、恢复、删除，以及包含 local 目标的清空回收站命令均要求该协议头。它不替代 Cookie、CSRF、账号归属、revision 和维护状态校验。缺失返回 `409 LOCAL_CLIENT_UPGRADE_REQUIRED`。
 

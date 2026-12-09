@@ -6,7 +6,7 @@ async function login(page:import("@playwright/test").Page) {
 }
 async function createLocalFolder(page:import("@playwright/test").Page,name:string) {
   await page.getByRole("button",{name:"新建文件夹",exact:true}).click();const dialog=page.getByRole("dialog",{name:"新建文件夹"});
-  test.skip(await dialog.getByLabel("保存方式").count()===0,"Local creation remains gated in production builds pending P0 acceptance.");
+  await expect(dialog.getByLabel("保存方式")).toBeVisible();
   await dialog.getByLabel("文件夹名称").fill(name);await dialog.getByLabel("保存方式").selectOption("local");await dialog.getByRole("checkbox").check();await dialog.getByRole("button",{name:"创建",exact:true}).click();await expect(dialog).toHaveCount(0);
   await page.getByRole("button",{name:`▣ ${name} (0)`,exact:true}).click();await page.getByRole("button",{name:"新建笔记",exact:true}).click();await expect(page.locator(".local-save-status")).toBeVisible();
 }
