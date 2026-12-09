@@ -1,3 +1,4 @@
+import { persistBeforeNavigation } from "../../local/runtime";
 import { Search, FileText, CornerDownLeft, ArrowUpRight, Copy, Scissors, Trash2 } from "lucide-react";
 import { t, useLocale } from "../../state/locale";
 import { Node, type Editor } from "@tiptap/core";
@@ -41,7 +42,7 @@ function NoteLinkView({ node, editor, getPos, selected }: NodeViewProps) {
     const position = getPos();
     if (typeof position === "number") editor.chain().focus().setNodeSelection(position).run();
   };
-  const open = () => { if (!missing && !editor.view.composing) navigate(`/notes/${id}`); };
+  const open = () => { if (!missing && !editor.view.composing) void persistBeforeNavigation(()=>navigate(`/notes/${id}`)); };
   const clipboard = (action: "copy" | "cut") => {
     if (editor.view.composing || (action === "cut" && !editor.isEditable)) return;
     const position = getPos();

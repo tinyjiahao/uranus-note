@@ -11,26 +11,27 @@ import { businessWrite } from "./businessWrite";
 import { RECENT_NOTE_LIMIT } from "../../shared/recentNotes";
 
 type NoteRow = {
-  id: number; folder_id: number; title: string; snippet: string; content_json: string;
+  storage: "remote" | "local"; id: number; folder_id: number; title: string; snippet: string; content_json: string;
   content_schema_version: number; revision: number; pinned: number; starred: number;
   deleted_at: number | null; created_at: number; updated_at: number;
 };
 
 function listItem(row: NoteRow): NoteListItem {
+  if (row.storage !== "remote" && row.storage !== "local") throw new ApiError(409,"LOCAL_CLIENT_UPGRADE_REQUIRED","存储类型不受支持");
   return {
-    id: row.id, folderId: row.folder_id, title: row.title, snippet: row.snippet, revision: row.revision,
+    storage: row.storage, id: row.id, folderId: row.folder_id, title: row.title, snippet: row.snippet, revision: row.revision,
     pinned: row.pinned === 1, starred: row.starred === 1, deletedAt: row.deleted_at,
     createdAt: row.created_at, updatedAt: row.updated_at,
   };
 }
 
 function detail(row: NoteRow): NoteDetail {
-  if (!supportsSchema(row.content_schema_version)) throw new ApiError(400, "UNSUPPORTED_CONTENT_SCHEMA", "请刷新应用以支持此正文版本");
+  if (row.storage !== "local" && !supportsSchema(row.content_schema_version)) throw new ApiError(400, "UNSUPPORTED_CONTENT_SCHEMA", "请刷新应用以支持此正文版本");
   return { ...listItem(row), content: JSON.parse(row.content_json) as ContentNode, contentSchemaVersion: row.content_schema_version as ContentSchemaVersion };
 }
 
 export async function getNote(db: D1Database, id: number, session?: AccountSession): Promise<NoteDetail> {
-  const row = await db.prepare("SELECT id, folder_id, title, snippet, content_json, content_schema_version, revision, pinned, starred, deleted_at, created_at, updated_at FROM uranus_notes WHERE id = ? AND user_id IS ? AND purge_pending = 0").bind(id, session?.user.id ?? null).first<NoteRow>();
+  const row = await db.prepare("SELECT id, folder_id, title, snippet, content_json, content_schema_version, revision, pinned, starred, deleted_at, created_at, updated_at, storage FROM uranus_notes WHERE id = ? AND user_id IS ? AND purge_pending = 0").bind(id, session?.user.id ?? null).first<NoteRow>();
   if (!row) throw new ApiError(404, "NOTE_NOT_FOUND", "笔记不存在");
   return detail(row);
 }
@@ -76,7 +77,7 @@ export async function listNotes(db: D1Database, options: ListOptions, session?: 
   }
   const order = `n.pinned DESC, ${options.sortBy === "title" ? "CASE WHEN n.title = '' THEN 1 ELSE 0 END ASC," : ""} ${sortBy} ${direction.toUpperCase()}, n.id ASC`;
   const count = await db.prepare(`SELECT COUNT(*) AS count FROM uranus_notes n ${join} WHERE ${where.join(" AND ")}`).bind(...bindings).first<{ count: number }>();
-  const sql = `SELECT n.id, n.folder_id, n.title, n.snippet, n.revision, n.pinned, n.starred, n.deleted_at, n.created_at, n.updated_at FROM uranus_notes n ${join} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ? OFFSET ?`;
+  const sql = `SELECT n.storage, n.id, n.folder_id, n.title, n.snippet, n.revision, n.pinned, n.starred, n.deleted_at, n.created_at, n.updated_at FROM uranus_notes n ${join} WHERE ${where.join(" AND ")} ORDER BY ${order} LIMIT ? OFFSET ?`;
   bindings.push(pageSize + 1, (page - 1) * pageSize);
   const result = await db.prepare(sql).bind(...bindings).all<NoteRow>();
   const rows = result.results;
@@ -131,6 +132,7 @@ export async function createNote(db: D1Database, input: CreateInput, session?: A
     ? await db.prepare("SELECT id FROM uranus_folders WHERE system_key = 'default' AND user_id IS ?").bind(session?.user.id ?? null).first<{ id: number }>()
     : await db.prepare("SELECT id FROM uranus_folders WHERE id = ? AND user_id IS ?").bind(input.folder_id, session?.user.id ?? null).first<{ id: number }>();
   if (!folder) throw new ApiError(404, "FOLDER_NOT_FOUND", "文件夹不存在");
+  await assertRemoteFolder(db, folder.id, session);
   const derived = validateAndDeriveContent(input.content ?? EMPTY_CONTENT, input.content_schema_version);
   if (derived.attachmentIds.length) throw new ApiError(400, "INVALID_ATTACHMENT", "新笔记不能引用已有笔记的附件，请创建后复制附件");
   const id = randomSafeInteger();
@@ -162,9 +164,11 @@ export async function patchNote(db: D1Database, id: number, input: PatchInput, s
     throw new ApiError(409, replay.result_code ?? "REVISION_CONFLICT", "该操作此前已失败", { latest: await getNote(db, id, session) });
   }
   const current = await getNote(db, id, session);
+  if (current.storage !== "remote") throw new ApiError(409, "LOCAL_CONTENT", "本机正文不能上传");
   if (current.contentSchemaVersion > (input.content_schema_version ?? 1)) throw new ApiError(409, "CLIENT_UPDATE_REQUIRED", "此笔记使用新版格式，请刷新页面后重试");
   if (current.deletedAt !== null) throw new ApiError(409, "NOTE_IN_TRASH", "请先恢复笔记再编辑");
   if (input.folder_id !== undefined) {
+    await assertRemoteFolder(db, input.folder_id, session);
     const folder = await db.prepare("SELECT id FROM uranus_folders WHERE id = ? AND user_id IS ?").bind(input.folder_id, session?.user.id ?? null).first();
     if (!folder) throw new ApiError(404, "FOLDER_NOT_FOUND", "目标文件夹不存在");
   }
@@ -222,7 +226,7 @@ export async function patchNote(db: D1Database, id: number, input: PatchInput, s
   return { note: await getNote(db, id, session), operation_id: input.operation_id, applied_revision: revision };
 }
 
-export async function changeDeletedState(db: D1Database, id: number, input: { operation_id: string; expected_revision: number }, restore: boolean, session?: AccountSession) {
+export async function changeDeletedState(db: D1Database, id: number, input: { operation_id: string; expected_revision: number }, restore: boolean, session?: AccountSession, protocol?: string) {
   validateOperationId(input.operation_id);
   const path = restore ? `/api/notes/${id}/restore` : `/api/notes/${id}`;
   const hash = await requestHash(restore ? "POST" : "DELETE", path, input);
@@ -230,10 +234,11 @@ export async function changeDeletedState(db: D1Database, id: number, input: { op
   if (replay?.status === "succeeded") return getNote(db, id, session);
   if (replay) throw new ApiError(replay.status === "pending" ? 202 : 409, replay.result_code ?? "OPERATION_PENDING", "操作未完成");
   const current = await getNote(db, id, session);
+  if (current.storage === "local" && protocol !== "1") throw new ApiError(409,"LOCAL_CLIENT_UPGRADE_REQUIRED","请刷新应用以操作本机笔记");
   const now = Date.now();
   const revision = input.expected_revision + 1;
   const defaultFolder = restore ? await db.prepare("SELECT id FROM uranus_folders WHERE system_key = 'default' AND user_id IS ?").bind(session?.user.id ?? null).first<{ id: number }>() : null;
-  const targetFolder = restore
+  const targetFolder = current.storage === "local" ? current.folderId : restore
     ? ((await db.prepare("SELECT f.id FROM uranus_notes n JOIN uranus_folders f ON f.id = n.prev_folder_id WHERE n.id = ?").bind(id).first<{ id: number }>())?.id ?? defaultFolder?.id)
     : current.folderId;
   await businessWrite(db, session, [
@@ -273,6 +278,7 @@ export async function createManualVersion(db: D1Database, noteId: number, operat
   if (replay?.status === "succeeded" && replay.result_id) return getVersion(db, noteId, Number(replay.result_id), session);
   if (replay) throw new ApiError(replay.status === "pending" ? 202 : 409, replay.result_code ?? "VERSION_FAILED", "版本操作未完成");
   const note = await getNote(db, noteId, session);
+  if (note.storage !== "remote") throw new ApiError(409, "LOCAL_CONTENT", "本机历史不能上传");
   if (note.deletedAt !== null) throw new ApiError(409, "NOTE_IN_TRASH", "回收站中的笔记不能创建版本");
   const derived = validateAndDeriveContent(note.content);
   const latest = await db.prepare("SELECT id, content_json FROM uranus_note_versions WHERE note_id=? ORDER BY created_at DESC, id DESC LIMIT 1").bind(noteId).first<{ id: number; content_json: string }>();
@@ -338,4 +344,10 @@ export async function restoreVersion(db: D1Database, noteId: number, versionId: 
   const operation = await existingOperation(db, input.operation_id, hash, session?.user.id ?? null);
   if (operation?.status !== "succeeded") throw new ApiError(409, "REVISION_CONFLICT", "笔记已在其他位置更新", { latest: await getNote(db, noteId, session) });
   return getNote(db, noteId, session);
+}
+
+async function assertRemoteFolder(db: D1Database, id: number, session?: AccountSession) {
+  const row = await db.prepare("SELECT storage FROM uranus_folders WHERE id=? AND user_id IS ?").bind(id, session?.user.id ?? null).first<{ storage: string }>();
+  if (!row) throw new ApiError(404, "FOLDER_NOT_FOUND", "文件夹不存在");
+  if (row.storage !== "remote") throw new ApiError(409, "LOCAL_CONTENT", "本机正文不能上传");
 }

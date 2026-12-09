@@ -10,7 +10,7 @@ const maintenanceId = "test-controlled-maintenance";
 const input = { email: "admin@example.com", password: "test-admin-password", maintenanceId };
 const content = JSON.stringify({ type: "doc", content: [{ type: "paragraph" }] });
 beforeAll(async () => {
-  await applyD1Migrations(db, env.TEST_MIGRATIONS, "uranus_account_upgrade_test");
+  await applyD1Migrations(db, env.TEST_MIGRATIONS.filter(migration => migration.name < "0011"), "uranus_account_upgrade_test");
 });
 
 async function freeze() {

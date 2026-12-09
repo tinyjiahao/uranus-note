@@ -1,3 +1,4 @@
+import { releaseBinaryBuffer } from "./binary";
 // ZIP32, store-only, UTF-8 names; no compression dependency or ZIP64 allocation.
 export const ZIP_MAX_BYTES = 100_000_000;
 const table = Uint32Array.from({ length: 256 }, (_, value) => {
@@ -20,7 +21,7 @@ export class StoreZip {
     if (name.length > 65535 || this.entries.length >= 65535 || size > this.remaining) throw new Error("导出超过 100 MB 或 ZIP 条目上限，请缩小导出范围");
     this.names.add(path); this.size += size; this.entries.push({ name, bytes, crc: crc32(bytes) });
   }
-  blob() {
+  blob(releaseBuffers = false) {
     const parts: BlobPart[] = [], central: BlobPart[] = []; let offset = 0, centralSize = 0;
     for (const entry of this.entries) {
       const local = new Uint8Array(30), l = new DataView(local.buffer);
@@ -34,6 +35,8 @@ export class StoreZip {
     }
     const end = new Uint8Array(22), e = new DataView(end.buffer);
     e.setUint32(0, 0x06054b50, true); e.setUint16(8, this.entries.length, true); e.setUint16(10, this.entries.length, true); e.setUint32(12, centralSize, true); e.setUint32(16, offset, true);
-    return new Blob([...parts, ...central, end], { type: "application/zip" });
+    const blob = new Blob([...parts, ...central, end], { type: "application/zip" });
+    if(releaseBuffers){for(const buffer of new Set(this.entries.map(entry=>entry.bytes.buffer)))releaseBinaryBuffer(buffer);this.entries=[];this.names.clear();this.size=22;}
+    return blob;
   }
 }

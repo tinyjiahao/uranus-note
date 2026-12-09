@@ -1,3 +1,5 @@
+import { downloadLocalAttachment } from "../local/resources";
+import { onIdentityChange } from "../state/identity";
 import { t, useLocale } from "../state/locale";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -17,6 +19,7 @@ function canEmbedPdf() {
 
 export function AttachmentPreview({ id, name, mime, size, close }: { id: string; name: string; mime: string; size: number; close: () => void }) {
   useLocale();
+  useEffect(()=>{const stop=onIdentityChange(close);return()=>{stop();};},[close]);
   const [embedPdf] = useState(canEmbedPdf);
   const [state, setState] = useState<{ kind: "loading" } | { kind: "error"; message: string } | { kind: "text"; text: string; note: string } | { kind: "pdf"; url: string }>({ kind: "loading" });
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -46,18 +49,18 @@ export function AttachmentPreview({ id, name, mime, size, close }: { id: string;
   return createPortal(<aside className="attachment-preview" role="dialog" aria-label={t("附件预览：{0}", name)} onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); close(); } }}>
     <header>
       <div><strong title={name}>{name}</strong><small>{(size / 1024).toFixed(1)} KB</small></div>
-      {state.kind === "pdf" && embedPdf && <a className="attachment-action" href={state.url} target="_blank" rel="noopener noreferrer" aria-label={t("在新窗口打开 PDF")} title={t("在新窗口打开 PDF")}><ExternalLink aria-hidden="true" /></a>}
-      <a className="attachment-action" href={`/api/attachments/${encodeURIComponent(id)}`} download={name} aria-label={t("下载附件")} title={t("下载附件")}><Download aria-hidden="true" /></a>
+      {state.kind === "pdf" && embedPdf && !id.startsWith("local-") && <a className="attachment-action" href={state.url} target="_blank" rel="noopener noreferrer" aria-label={t("在新窗口打开 PDF")} title={t("在新窗口打开 PDF")}><ExternalLink aria-hidden="true" /></a>}
+      <a className="attachment-action" onClick={event=>{if(id.startsWith("local-")){event.preventDefault();void downloadLocalAttachment(id,name);}}} href={`/api/attachments/${encodeURIComponent(id)}`} download={name} aria-label={t("下载附件")} title={t("下载附件")}><Download aria-hidden="true" /></a>
       <button ref={closeButton} type="button" aria-label={t("关闭预览")} title={t("关闭预览")} onClick={close}><X aria-hidden="true" /></button>
     </header>
     <div className="attachment-preview-body">
       {state.kind === "loading" && <p role="status">{t("正在加载…")}</p>}
       {state.kind === "error" && <p role="alert">{t("无法预览：")}{state.message}{t("。可以下载后查看。")}</p>}
       {state.kind === "text" && <>{state.note && <p className="attachment-preview-note">{state.note}</p>}<pre>{state.text || t("（空文件）")}</pre></>}
-      {state.kind === "pdf" && (embedPdf ? <iframe title={t("PDF 预览：{0}", name)} src={state.url} /> :
+      {state.kind === "pdf" && (embedPdf ? <iframe title={t("PDF 预览：{0}", name)} src={state.url} sandbox="" /> :
         <div className="attachment-pdf-fallback">
           <p>{t("请在新窗口查看 PDF，也可以下载原文件。")}</p>
-          <a href={state.url} target="_blank" rel="noopener noreferrer"><ExternalLink aria-hidden="true" />{t("在新窗口打开 PDF")}</a>
+          <a href={state.url} download={id.startsWith("local-")?name:undefined} target={id.startsWith("local-")?undefined:"_blank"} rel="noopener noreferrer"><ExternalLink aria-hidden="true" />{t("在新窗口打开 PDF")}</a>
         </div>)}
     </div>
   </aside>, document.body);

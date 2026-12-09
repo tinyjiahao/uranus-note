@@ -38,7 +38,23 @@
 | POST | `/api/notes/empty-trash` | 创建清空任务 |
 | POST | `/api/import/markdown` | 导入 Markdown 并创建笔记 |
 
-列表查询支持 `folder_id`、`starred=1`、`deleted=1`、`q`、`sort_by`、`sort_dir`、`page`、`pageSize`。PATCH 携带 `expected_revision`、UUIDv7 `operation_id`、当前客户端的 `content_schema_version: 15` 和要修改的字段。服务端兼容读取 schema 1—11，旧客户端不得覆盖较新 schema；版本常量以 `shared/schemaVersion.ts` 为准。label/fileAttachment/noteLink 分别从版本 6/7/8 开始支持；附件 display 属性从版本 9 开始，表格内文件附件从版本 10 开始，textColor mark 和 highlight 的 color 属性从版本 11 开始，颜色只接受共享白名单；inlineImage（行内图片）从版本 12 开始支持，只能位于段落内；段落和标题的 `indent` 属性（1–6 的整数，空或 0 表示无缩进）从版本 13 开始支持；代码块的布尔属性 `collapsed`（折叠状态）从版本 14 开始支持；行内文件附件节点 `inlineFile` 从版本 15 开始支持。
+以下正文 PATCH 契约适用于 `storage=remote`。列表查询支持 `folder_id`、`starred=1`、`deleted=1`、`q`、`sort_by`、`sort_dir`、`page`、`pageSize`。PATCH 携带 `expected_revision`、UUIDv7 `operation_id`、当前客户端的 `content_schema_version: 15` 和要修改的字段。服务端兼容读取 schema 1—11，旧客户端不得覆盖较新 schema；版本常量以 `shared/schemaVersion.ts` 为准。label/fileAttachment/noteLink 分别从版本 6/7/8 开始支持；附件 display 属性从版本 9 开始，表格内文件附件从版本 10 开始，textColor mark 和 highlight 的 color 属性从版本 11 开始，颜色只接受共享白名单；inlineImage（行内图片）从版本 12 开始支持，只能位于段落内；段落和标题的 `indent` 属性（1–6 的整数，空或 0 表示无缩进）从版本 13 开始支持；代码块的布尔属性 `collapsed`（折叠状态）从版本 14 开始支持；行内文件附件节点 `inlineFile` 从版本 15 开始支持。
+
+## v13 本机正文协议（本地开发验收）
+
+文件夹和笔记 DTO 均带 `storage: "remote" | "local"`。创建文件夹默认 remote；显式 local 必须携带 `X-Uranus-Local-Protocol: 1`。当前只有 `APP_ENV=development` 允许创建 local 文件夹，生产入口在 P0 验收前关闭。类型不可修改；笔记继承文件夹类型，禁止跨类型移动。
+
+所有 local 写入、恢复、删除，以及包含 local 目标的清空回收站命令均要求该协议头。它不替代 Cookie、CSRF、账号归属、revision 和维护状态校验。缺失返回 `409 LOCAL_CLIENT_UPGRADE_REQUIRED`。
+
+- 创建：`POST /api/notes`，仅 `{operation_id, folder_id, title}`；标题允许空字符串，最多 256 个 Unicode 码点。
+- 更新：`PATCH /api/notes/:id`，`operation_id`、`expected_revision` 加实际变更的 `title/pinned/starred/folder_id` 或显式 `touch: true`。空 PATCH 不作为 touch。服务端生成时间，不接受客户端时间、正文、摘要或内容 schema。
+- `content` 或非空 `snippet` 返回 `409 LOCAL_CONTENT`；其它未声明字段也不接受。服务端只存固定占位 JSON 和空摘要；真实正文、附件及历史由独立 IndexedDB 管理。
+- 附件上传/复制到 local、服务端 Markdown 导入到 local、手动远程版本及恢复、远程 stats 均拒绝。版本列表为空；客户端从本机读取历史和统计。详情的占位 JSON 不能作为真实正文。
+- 硬删除与清空回收站的 202 返回 `operation_id/job_id/status/target_count`。只表示任务被接受。
+- `GET /api/maintenance/jobs/:id/targets?cursor=<noteId>&limit=50` 按 noteId 升序返回当前账号的固定集合；limit 最大 100，带 `nextCursor`。条目包含 storage、acceptedRevision、childJobId、status、completedAt、errorCode。只有同一删除任务逐篇 `succeeded` 和完成时间可作为清理依据；普通详情 404 不可替代。
+- local 不参与 30 天自动过期清理；local 文件夹包含任何尚未完成清除的笔记（含回收站）时拒绝删除。
+
+本地数据格式、归档与验收状态见 [v13 实施记录](../implementation/implementation-v13.md)。服务端备份不包含浏览器中的唯一正文。
 
 ## 附件与版本
 

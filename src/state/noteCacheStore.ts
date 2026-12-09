@@ -16,7 +16,7 @@ const keyOf = (user: string, id: number) => JSON.stringify([user, id]);
 const accountKey = (user: string) => JSON.stringify([user]);
 export function makeEntry(userId: string, note: NoteDetail, validatedAt: number, etag: string | null, representationVersion: string): CacheEntry {
   // Explicit DTO whitelist: search fragments, credentials and optimistic query state cannot enter storage.
-  const copy: NoteDetail = { id: note.id, folderId: note.folderId, title: note.title, snippet: note.snippet, revision: note.revision,
+  const copy: NoteDetail = { storage: note.storage, id: note.id, folderId: note.folderId, title: note.title, snippet: note.snippet, revision: note.revision,
     pinned: note.pinned, starred: note.starred, deletedAt: note.deletedAt, createdAt: note.createdAt, updatedAt: note.updatedAt,
     contentSchemaVersion: note.contentSchemaVersion, content: note.content };
   const entry: CacheEntry = { key: keyOf(userId, note.id), userId, noteId: note.id, revision: note.revision,
@@ -30,7 +30,7 @@ export function validEntry(value: unknown, user: string, id: number): value is C
     const e = value as CacheEntry;
     if (!e || e.key !== keyOf(user, id) || e.userId !== user || e.noteId !== id || e.cacheFormatVersion !== CACHE_FORMAT ||
       e.representationVersion !== NOTE_REPRESENTATION_VERSION || !supportsSchema(e.contentSchemaVersion) ||
-      e.note.id !== id || e.note.revision !== e.revision || e.note.contentSchemaVersion !== e.contentSchemaVersion ||
+      e.note.storage !== "remote" || e.note.id !== id || e.note.revision !== e.revision || e.note.contentSchemaVersion !== e.contentSchemaVersion ||
       !Number.isSafeInteger(e.revision) || e.revision < 1 || !Number.isFinite(e.validatedAt) || !Number.isFinite(e.lastAccessedAt) ||
       !Number.isFinite(e.byteSize) || e.byteSize < 1 || e.byteSize > CACHE_LIMIT ||
       !(e.etag === null || typeof e.etag === "string") || typeof e.note.title !== "string" || typeof e.note.snippet !== "string" ||

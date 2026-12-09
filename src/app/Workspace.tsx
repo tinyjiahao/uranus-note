@@ -1,3 +1,12 @@
+import { LocalNotePane } from "../local/LocalNotePane";
+import { LocalDataPanel } from "../local/LocalDataPanel";
+import { createLocal, controllers as localControllers, localDatabase, localMetadata, flushLocalControllers, releaseLocalControllers, persistBeforeNavigation } from "../local/runtime";
+import { purgeLocal, emptyLocalAwareTrash, reconcileDeletion } from "../local/deletion";
+import { getNoteMetadata, localRemove } from "../api/client";
+import { parseMarkdownPaste } from "../components/editor/markdownPaste";
+import { localImportMarkdown } from "../local/import";
+import { markdownToContent } from "../../shared/markdown";
+import { projectLocalTitle } from "../../shared/localNotes";
 import { NavigationButtons, useAppNavigation } from "../components/NavigationButtons";
 import { cacheBaselineUnsafe, acceptCacheBaseline, installCacheNotifications } from "../state/noteCache";
 import { t, useLocale } from "../state/locale";
@@ -55,6 +64,8 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   const queryClient = useQueryClient();
   const { layout: preferredLayout, setLayout, theme, setTheme, sort, syncIntervalSeconds } = useUiStore();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [localPanel,setLocalPanel]=useState<{noteId?:number} | null>(null);
+  useEffect(()=>{const refresh=()=>{void queryClient.invalidateQueries({queryKey:["user",user.id,"notes"]});void queryClient.invalidateQueries({queryKey:["user",user.id,"note"]});};window.addEventListener("uranus-local-metadata",refresh);return()=>window.removeEventListener("uranus-local-metadata",refresh);},[user.id,queryClient]);
   const [noteMenu, setNoteMenu] = useState<{ note: NoteListItem; anchor: PopupAnchor; workspace?: boolean } | null>(null);
   const [appMenu, setAppMenu] = useState<HTMLElement | null>(null);
   const [accountMenu, setAccountMenu] = useState<PopupAnchor | null>(null);
@@ -72,7 +83,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   useEffect(() => { if (notice) setNoticeClosing(false); }, [notice]);
   const [jobId, setJobId] = useState<string>();
   const job = useQuery({ queryKey: ["user", user.id, "maintenance-job", jobId], enabled: Boolean(jobId), queryFn: () => getMaintenanceJob(jobId!), refetchInterval: query => ["succeeded", "failed"].includes(query.state.data?.status ?? "") ? false : 5000 });
-  useEffect(() => { if (job.data?.status === "succeeded") { setNotice(t("永久删除任务已完成")); void queryClient.invalidateQueries({ queryKey: ["user", user.id, "notes"] }); } else if (job.data?.status === "failed") setNotice(t("删除任务失败，可重试；未完成的资源保留在后台任务中")); }, [job.data?.status, queryClient]);
+  useEffect(() => { if (job.data?.status === "succeeded") { setNotice(t("永久删除任务已完成"));if(jobId)void reconcileDeletion(jobId,count=>confirm(t("按已确认的固定删除范围，清理此浏览器的 {0} 篇本机内容？",count))).catch(error=>setNotice(error.message)); void queryClient.invalidateQueries({ queryKey: ["user", user.id, "notes"] }); } else if (job.data?.status === "failed") setNotice(t("删除任务失败，可重试；未完成的资源保留在后台任务中")); }, [job.data?.status, queryClient]);
   const listRef = useRef<HTMLDivElement>(null);
   const listPositions = useRef(new Map<string, { id: string; offset: number; scrollTop: number }>());
   const [scope, setScope] = useState<Scope>({ kind: "none" });
@@ -95,6 +106,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   const [logoutError, setLogoutError] = useState("");
   useEffect(() => () => { for (const queue of queues.current.values()) queue.dispose(); queues.current.clear(); closePopups(); }, []);
   const beforeSensitiveChange = async () => {
+    await flushLocalControllers();
     if (![...queues.current.values()].some(queue => queue.hasUnsaved())) return;
     if (confirm(t("有未同步修改。确定先同步再继续？取消后可选择放弃或返回。"))) {
       for (const queue of queues.current.values()) await queue.flush();
@@ -248,6 +260,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
         }
       } });
       if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
+      if(note.storage==="local"){if(selectedIdRef.current===note.id && visit.current.sequence===visitSequence)setConfirmedOpen({id:note.id,visit:visitSequence});return note;}
       const shownContent = queues.current.get(note.id)?.localContent() ?? queryClient.getQueryData<NoteDetail>(["user", user.id, "note", note.id])?.content;
       if (JSON.stringify(shownContent) !== JSON.stringify(note.content)) setServerUpdate(note);
       queues.current.get(note.id)?.observeServer(note);
@@ -290,11 +303,12 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   useEffect(() => {
     setDraftCandidate(undefined);
     let cancelled = false;
-    if (selected.data) void getDraft(selected.data.id, user.id).then(async draft => draft ?? (defaultDataOwner ? await getDraft(selected.data!.id, user.id, true) : undefined)).then(draft => { if (!cancelled) setDraftCandidate(draft); }).catch((error: Error) => { if (!cancelled) saveSignals.update(selected.data!.id, { error: t("无法读取本地草稿：{0}", error.message) }); });
+    if (selected.data?.storage === "remote") void getDraft(selected.data.id, user.id).then(async draft => draft ?? (defaultDataOwner ? await getDraft(selected.data!.id, user.id, true) : undefined)).then(draft => { if (!cancelled) setDraftCandidate(draft); }).catch((error: Error) => { if (!cancelled) saveSignals.update(selected.data!.id, { error: t("无法读取本地草稿：{0}", error.message) }); });
     return () => { cancelled = true; };
   }, [selected.data?.id]);
 
   const queueFor = (note: NoteDetail) => {
+    if(note.storage!=="remote")throw new Error("LOCAL_CONTENT_REQUIRES_LOCAL_QUEUE");
     let queue = queues.current.get(note.id);
     if (!queue) {
       queue = new NoteSaveQueue(note.id, note.revision, (status, saved, error, info) => {
@@ -314,12 +328,12 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   };
 
   const createMutation = useMutation({
-    mutationFn: () => createNote(scope.kind === "folder" ? scope.folderId : undefined),
+    mutationFn: () => {const folder=scope.kind==="folder"?folders.data?.find(item=>item.id===scope.folderId):undefined;return folder?.storage==="local"?createLocal(folder.id):createNote(folder?.id);},
     onError: error => setNotice(t("新建失败：{0}", error.message)),
     onSuccess: async (note) => { await Promise.all([queryClient.invalidateQueries({ queryKey: ["user", user.id, "notes"] }), queryClient.invalidateQueries({ queryKey: ["user", user.id, "folders"] })]); navigate(`/notes/${note.id}`); },
   });
   const restoreMutation = useMutation({
-    mutationFn: (note: NoteDetail) => restoreNote(note.id, note.revision),
+    mutationFn: (note: NoteDetail) => note.storage==="local"?localRemove(note.id,note.revision,true):restoreNote(note.id, note.revision),
     onSuccess: async (note) => { queryClient.setQueryData(["user", user.id, "note", note.id], note); setDeletedNote(undefined); setNotice(t("笔记已恢复")); if (undoReturnId.current === note.id && !selectedIdRef.current) navigate(`/notes/${note.id}`); undoReturnId.current = null; await queryClient.invalidateQueries(); },
     onError: error => setNotice(t("恢复失败：{0}", error.message)),
   });
@@ -345,7 +359,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   }, []);
   useEffect(() => {
     const save = (event: KeyboardEvent) => {
-      if (event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s" || !selectedNote || selectedNote.deletedAt || document.querySelector('[role="dialog"]')) return;
+      if (event.isComposing || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== "s" || !selectedNote || selectedNote.storage==="local" || selectedNote.deletedAt || document.querySelector('[role="dialog"]')) return;
       event.preventDefault();
       if (!["saving", "saved", "idle", "conflict"].includes(saveSignals.get(selectedNote.id).status)) void queueFor(selectedNote).flush();
     };
@@ -353,7 +367,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
     return () => window.removeEventListener("keydown", save);
   }, [selectedNote]);
 
-  const chooseScope = (next: Scope) => { if (selectedNote) void queueFor(selectedNote).flush(); rememberList(); setSearch(""); setDebouncedSearch(""); setScope(next); setVersionsOpen(false); navigate("/"); if (layout === "focus") setLayout("three"); };
+  const chooseScope = (next: Scope) => {void persistBeforeNavigation(()=>{if(selectedNote?.storage==="remote")void queueFor(selectedNote).flush();else if(selectedNote)void localControllers.get(selectedNote.id)?.flush().catch(error=>setNotice(t(error.message)));rememberList();setSearch("");setDebouncedSearch("");setScope(next);setVersionsOpen(false);navigate("/");if(layout==="focus")setLayout("three");});};
   const backToList = (note: NoteDetail) => {
     const focused = document.activeElement;
     if (focused instanceof HTMLElement && focused.closest(".editor-panel")) focused.blur();
@@ -369,6 +383,13 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
     if (target.id === selectedId && cacheGate) { setNotice(t("正在检查更新")); return; }
     setMenuBusy(true);
     try {
+      if(target.storage==="local") {
+        const current=await getNoteMetadata(target.id);
+        if(typeof patch!=="string")await localMetadata(current,patch);
+        else if(patch==="permanent") {if(!confirm(t("永久删除服务端记录及此浏览器的唯一副本？其他浏览器内容不会立即清除。")))return;const accepted=await purgeLocal(current);setJobId(accepted.job_id);navigate("/");}
+        else {await localControllers.get(target.id)?.close();const changed=await localRemove(target.id,current.revision,patch==="restore");queryClient.setQueryData(["user",user.id,"note",target.id],changed);if(patch==="delete"){setDeletedNote(changed);navigate("/");}}
+        setNoteMenu(null);await queryClient.invalidateQueries({queryKey:["user",user.id,"notes"]});await queryClient.invalidateQueries({queryKey:["user",user.id,"folders"]});return;
+      }
       const existingQueue = queues.current.get(target.id);
       if (existingQueue) { await existingQueue.flush(); if (existingQueue.hasUnsaved()) throw new Error(t("请先解决目标笔记的保存问题")); }
       if (patch === "permanent" && !confirm(t("永久删除这篇笔记及其历史附件？此操作不能撤销。"))) return;
@@ -386,11 +407,15 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   };
   if (locked) return <main className="center-message"><p>{switching ? t("正在切换账号；确认账号前暂停编辑。") : t("界面已锁定；仅在服务器确认后完成退出。")}</p><p role="alert">{logoutError}</p>{switching ? logoutError && <button onClick={() => void confirmSwitchedAccount()}>{t("重新确认账号")}</button> : <button onClick={() => void exitAccount()}>{t("重试退出")}</button>}</main>;
   const importMarkdownFile = async (file: File) => {
-    try { const note = await importMarkdown(await file.text(), scope.kind === "folder" ? scope.folderId : undefined); await queryClient.invalidateQueries(); navigate(`/notes/${note.id}`); }
+    try { const folder=scope.kind==="folder"?folders.data?.find(item=>item.id===scope.folderId):undefined;
+      let note:NoteDetail;
+      if(folder?.storage==="local") {note=await localImportMarkdown(folder.id,await file.text(),title=>prompt(t("将上传的标题（可留空）"),title));}
+      else note=await importMarkdown(await file.text(),folder?.id); await queryClient.invalidateQueries(); navigate(`/notes/${note.id}`); }
     catch (error) { alert((error as Error).message); }
   };
   const closeAppActions = () => { setNoteMenu(null); setAppMenu(null); };
   const appActions = <div className="workspace-menu-actions">
+    <button onClick={()=>{closeAppActions();setLocalPanel({});}}>{t("本机数据")}</button>
     <button title={t("设置")} onClick={() => { closeAppActions(); setSettingsOpen(true); }}><SettingsIcon />{t("设置")}</button>
     <button className="mobile-only-action" title={t("导入 Markdown")} onClick={() => { closeAppActions(); importInput.current?.click(); }}><FileUp />{t("导入 Markdown")}</button>
     <button title={t("切换账号")} onClick={() => {
@@ -410,7 +435,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
         <ScopeButton active={scope.kind === "starred"} icon={<Star />} label={t("已加星标")} onClick={() => chooseScope({ kind: "starred" })} />
         <ScopeButton active={scope.kind === "trash"} icon={<Trash2 />} label={t("最近删除")} onClick={() => chooseScope({ kind: "trash" })} />
         <div className="nav-heading"><span>{t("文件夹")}</span><button aria-label={t("新建文件夹")} onClick={() => setFolderDialog({ kind: "create" })}><FolderPlus /></button></div>
-        {folders.data?.map((folder) => <div className="folder-row" key={folder.id}><ScopeButton active={scope.kind === "folder" && scope.folderId === folder.id} icon={<Folder />} label={`${folder.name} (${folder.noteCount})`} onClick={() => chooseScope({ kind: "folder", folderId: folder.id })} /><button className="folder-menu" aria-label={t("管理 {0}", folder.name)} aria-haspopup="dialog" onClick={() => setFolderDialog({ kind: "manage", folder })}><MoreHorizontal /></button></div>)}
+        {folders.data?.map((folder) => <div className="folder-row" key={folder.id}><ScopeButton active={scope.kind === "folder" && scope.folderId === folder.id} icon={<Folder />} label={`${folder.storage==="local"?"▣ ":""}${folder.name} (${folder.noteCount})`} onClick={() => chooseScope({ kind: "folder", folderId: folder.id })} /><button className="folder-menu" aria-label={t("管理 {0}", folder.name)} aria-haspopup="dialog" onClick={() => setFolderDialog({ kind: "manage", folder })}><MoreHorizontal /></button></div>)}
       </nav>
     </aside>}
 
@@ -434,20 +459,20 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
       <header className="list-header">
         {layout === "two" && <button aria-label={t("展开侧栏")} onClick={() => setLayout("three")}><ChevronLeft /></button>}
         <div className="search-box"><Search /><input id="global-search" aria-label={t("搜索标题和正文")} placeholder={t("搜索标题和正文")} value={search} onChange={(event) => setSearch(event.target.value)} />{search && <button aria-label={t("清空搜索")} onClick={() => setSearch("")}>×</button>}</div>
-        {scope.kind === "trash" && <button title={t("清空回收站")} onClick={async () => { try { const all = await listNotes({ deleted: true }); if (confirm(t("永久删除最近删除中的全部 {0} 篇笔记及历史附件？无法恢复，不限于当前搜索结果。", all.totalCount ?? all.items.length))) { const task = await emptyTrash(); setJobId(task.job_id); setNotice(t("清空回收站已入队，正在处理中")); await queryClient.invalidateQueries({ queryKey: ["user", user.id, "notes"] }); } } catch (error) { setNotice(t("清空失败：{0}", (error as Error).message)); } }}><Trash2 /></button>}
+        {scope.kind === "trash" && <button title={t("清空回收站")} onClick={async () => { try { const all = await listNotes({ deleted: true }); if (confirm(t("永久删除最近删除中的全部 {0} 篇笔记及历史附件？无法恢复，不限于当前搜索结果。", all.totalCount ?? all.items.length))) { const task = await emptyLocalAwareTrash(); setJobId(task.job_id); setNotice(t("清空回收站已入队，正在处理中")); await queryClient.invalidateQueries({ queryKey: ["user", user.id, "notes"] }); } } catch (error) { setNotice(t("清空失败：{0}", (error as Error).message)); } }}><Trash2 /></button>}
         <label className="import-button" title={t("导入 Markdown")}><input type="file" accept=".md,text/markdown,text/plain" onChange={event => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void importMarkdownFile(file); }} />{t("导入 Markdown")}</label>
         <button className="icon-primary" aria-label={t("新建笔记")} title={t("新建笔记 (⌘N)")} onClick={() => createMutation.mutate()}><FilePlus2 /></button>
       </header>
       <div className="list-options">{scope.kind === "recent" ? <span>{t("最近打开")}</span> : <SortControls />}</div>
-      {search && scope.kind !== "none" && <div className="search-feedback" role="status">{t("范围：")}{scope.kind === "folder" ? folders.data?.find(f => f.id === scope.folderId)?.name : ({ all: t("全部笔记"), starred: t("已加星标"), recent: t("最近打开"), trash: t("最近删除") })[scope.kind]} · {search !== debouncedSearch || notes.isFetching ? t("正在搜索…") : notes.error ? t("搜索失败") : noteItems.length ? t("匹配 {0} 篇", notes.data?.pages[0]?.totalCount ?? noteItems.length) : t("无匹配结果")}</div>}
+      {search && scope.kind !== "none" && <div className="search-feedback" role="status">{t("本机笔记仅搜索标题")} · {t("范围：")}{scope.kind === "folder" ? folders.data?.find(f => f.id === scope.folderId)?.name : ({ all: t("全部笔记"), starred: t("已加星标"), recent: t("最近打开"), trash: t("最近删除") })[scope.kind]} · {search !== debouncedSearch || notes.isFetching ? t("正在搜索…") : notes.error ? t("搜索失败") : noteItems.length ? t("匹配 {0} 篇", notes.data?.pages[0]?.totalCount ?? noteItems.length) : t("无匹配结果")}</div>}
       <div className="note-list" ref={listRef} onScroll={rememberList} aria-busy={notes.isLoading || search !== debouncedSearch}>
         {scope.kind === "none" && <div className="empty-state">{t("请选择笔记本或“全部笔记”查看内容。")}</div>}
         {scope.kind !== "none" && notes.isLoading && <div className="empty-state" role="status">{t("正在加载笔记…")}</div>}
         {(search === debouncedSearch ? noteItems : []).map((note) => <div key={note.id} className="note-row-wrapper" data-note-id={note.id} onContextMenu={event => { event.preventDefault(); openNoteMenu(note, pointAnchor(event.currentTarget, event.clientX, event.clientY)); }} onKeyDown={event => { if (!event.nativeEvent.isComposing && event.shiftKey && event.key === "F10") { event.preventDefault(); openNoteMenu(note, event.currentTarget.querySelector<HTMLElement>(".note-row-more")!); } }}>
-          <button className={`note-row ${selectedId === note.id ? "active" : ""}`} onClick={() => { rememberList(); navigate(`/notes/${note.id}`); }}>
+          <button className={`note-row ${selectedId === note.id ? "active" : ""}`} onClick={() => { rememberList(); void persistBeforeNavigation(()=>navigate(`/notes/${note.id}`)); }}>
           <span className="note-row-main"><span className="note-row-title"><strong>{note.title || t("未命名笔记")}</strong>{note.pinned && <Pin className="tiny" />}{note.starred && <Star className="tiny filled" />}</span>
-          {note.searchMatch ? <p><SearchSnippet match={note.searchMatch} /></p> : note.snippet.trim() !== note.title.trim() ? <p>{note.snippet || t("暂无内容")}</p> : !note.title && <p>{t("暂无内容")}</p>}<time title={new Date(sort.by === "created_at" ? note.createdAt : note.updatedAt).toLocaleString()}>{sort.by === "created_at" ? t("创建") : t("更新")} · {noteTime(sort.by === "created_at" ? note.createdAt : note.updatedAt)}</time></span>
-          {note.thumbnailAttachmentId && <img className="note-thumb" src={`/api/attachments/${encodeURIComponent(note.thumbnailAttachmentId)}`} alt="" loading="lazy" decoding="async" onError={event => { event.currentTarget.style.display = "none"; }} />}
+          {note.storage==="local" ? <p>{t("正文保存在此浏览器")}</p> : note.searchMatch ? <p><SearchSnippet match={note.searchMatch} /></p> : note.snippet.trim() !== note.title.trim() ? <p>{note.snippet || t("暂无内容")}</p> : !note.title && <p>{t("暂无内容")}</p>}<time title={new Date(sort.by === "created_at" ? note.createdAt : note.updatedAt).toLocaleString()}>{sort.by === "created_at" ? t("创建") : t("更新")} · {noteTime(sort.by === "created_at" ? note.createdAt : note.updatedAt)}</time></span>
+          {note.storage==="remote" && note.thumbnailAttachmentId && <img className="note-thumb" src={`/api/attachments/${encodeURIComponent(note.thumbnailAttachmentId)}`} alt="" loading="lazy" decoding="async" onError={event => { event.currentTarget.style.display = "none"; }} />}
           </button><button className="note-row-more" aria-label={t("管理笔记：{0}", note.title || t("未命名笔记"))} aria-haspopup="dialog" aria-expanded={noteMenu?.note.id === note.id} onClick={event => openNoteMenu(note, event.currentTarget)}><MoreHorizontal /></button>
         </div>)}
         {scope.kind !== "none" && notes.hasNextPage && <button className="load-more" disabled={notes.isFetchingNextPage} onClick={() => void notes.fetchNextPage()}>{t("加载更多笔记")}</button>}
@@ -458,7 +483,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
 
     <section className="editor-panel">
       {!selectedNote && <header className="editor-meta"><NavigationButtons /></header>}
-      {selectedNote ? <>
+      {selectedNote?.storage==="local" ? <LocalNotePane note={selectedNote} userId={user.id} folders={folders.data ?? []} onBack={()=>navigate("/")} onMenu={anchor=>openNoteMenu(selectedNote,anchor,true)} onMetadata={async patch=>{await localMetadata(await getNoteMetadata(selectedNote.id),patch);await queryClient.invalidateQueries({queryKey:["user",user.id,"notes"]});}} /> : selectedNote ? <>
         <header className="editor-meta">
           <NavigationButtons />
           <button className="back-to-list" aria-label={t("返回笔记列表")} onClick={() => backToList(selectedNote)}><ChevronLeft /></button>
@@ -503,26 +528,27 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
     {settingsOpen && <Settings user={user} beforeSensitiveChange={beforeSensitiveChange} onClose={() => setSettingsOpen(false)} />}
     {accountMenu && <AccountSwitcher anchor={accountMenu} close={() => setAccountMenu(null)} change={changeAccount} />}
     {folderDialog && <FolderDialog state={folderDialog} onClose={() => setFolderDialog(null)}
-      onSave={async name => { if (folderDialog.kind === "create") await createFolder(name); else await renameFolder(folderDialog.folder.id, name); await queryClient.invalidateQueries({ queryKey: ["user", user.id, "folders"] }); }}
+      onSave={async (name,storage) => { if (folderDialog.kind === "create") await createFolder(name,storage); else await renameFolder(folderDialog.folder.id, name); await queryClient.invalidateQueries({ queryKey: ["user", user.id, "folders"] }); }}
       onDelete={async folder => { await deleteFolder(folder.id); if (scope.folderId === folder.id) setScope({ kind: "trash" }); await queryClient.invalidateQueries(); }} />}
+    {localPanel && <LocalDataPanel folders={folders.data ?? []} noteId={localPanel.noteId} close={()=>setLocalPanel(null)} />}
     {infoNote && <NoteInfo userId={user.id} note={infoNote.note} folder={folders.data?.find(folder => folder.id === infoNote.note.folderId)} localContent={() => queues.current.get(infoNote.note.id)?.localContent()} anchor={infoNote.anchor} close={() => setInfoNote(null)} />}
     {exportNote && <ExportPopup {...exportNote} localContent={id => queues.current.get(id)?.localContent()} close={() => setExportNote(null)} />}
     {noteMenu && <Popup anchor={noteMenu.anchor} title={noteMenu.note.title || t("未命名笔记")} hideTitle close={() => setNoteMenu(null)} back={moveMenu ? () => setMoveMenu(false) : undefined}>
-      {noteMenu.note.deletedAt ? <><button onClick={() => { setInfoNote({ note: noteMenu.note, anchor: noteMenu.anchor }); setNoteMenu(null); }}>{t("笔记信息")}</button><button disabled={menuBusy} onClick={() => void manageNote("restore")}>{t("恢复笔记")}</button><hr /><button className="danger" disabled={menuBusy} onClick={() => void manageNote("permanent")}>{t("永久删除…")}</button></> : moveMenu ? folders.data?.map(folder => <button key={folder.id} disabled={menuBusy} aria-pressed={folder.id === noteMenu.note.folderId} onClick={() => void manageNote({ folder_id: folder.id })}>{folder.name}</button>) : <>
+      {noteMenu.note.deletedAt ? <><button onClick={() => { setInfoNote({ note: noteMenu.note, anchor: noteMenu.anchor }); setNoteMenu(null); }}>{t("笔记信息")}</button><button disabled={menuBusy} onClick={() => void manageNote("restore")}>{t("恢复笔记")}</button><hr /><button className="danger" disabled={menuBusy} onClick={() => void manageNote("permanent")}>{t("永久删除…")}</button></> : moveMenu ? folders.data?.filter(folder=>folder.storage===noteMenu.note.storage).map(folder => <button key={folder.id} disabled={menuBusy} aria-pressed={folder.id === noteMenu.note.folderId} onClick={() => void manageNote({ folder_id: folder.id })}>{folder.name}</button>) : <>
         <button disabled={menuBusy} onClick={() => void manageNote({ pinned: !noteMenu.note.pinned })}>{noteMenu.note.pinned ? t("取消置顶") : t("置顶")}</button>
         <button disabled={menuBusy} onClick={() => void manageNote({ starred: !noteMenu.note.starred })}>{noteMenu.note.starred ? t("取消星标") : t("加星标")}</button>
         <button aria-haspopup="true" disabled={menuBusy} onClick={() => setMoveMenu(true)}>{t("移动到文件夹 ›")}</button>
         <button onClick={() => { setInfoNote({ note: noteMenu.note, anchor: noteMenu.anchor }); setNoteMenu(null); }}>{t("笔记信息")}</button>
-        {selectedId === noteMenu.note.id && <button onClick={() => { setVersionsOpen(true); setNoteMenu(null); }}>{t("版本历史")}</button>}
+        {selectedId === noteMenu.note.id && <button onClick={() => { if(noteMenu.note.storage==="local")window.dispatchEvent(new Event("uranus-local-history"));else setVersionsOpen(true); setNoteMenu(null); }}>{t("版本历史")}</button>}
         <button onClick={async () => {
           try {
-            const note = await getNote(noteMenu.note.id), content = queues.current.get(note.id)?.localContent() ?? note.content;
+            const note = await getNote(noteMenu.note.id); const content=note.storage==="local" ? localControllers.get(note.id)?.queue?.getUnsaved()?.content ?? (await localDatabase.read(note.id))?.content : queues.current.get(note.id)?.localContent() ?? note.content;if(!content)throw new Error(t("此浏览器没有该笔记的本机内容"));
             const url = URL.createObjectURL(new Blob([toMarkdown(content)], { type: "text/markdown;charset=utf-8" }));
             const link = document.createElement("a"); link.href = url; link.download = safeFileName(validateAndDeriveContent(content).title, `uranus-note-${note.id}`) + ".md"; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
             setNoteMenu(null); setNotice(t("已导出 Markdown；图片和文件仅保留相对路径，未包含附件字节。样式转换不保证往返无损。"));
           } catch (error) { setNotice(t("导出失败：{0}", (error as Error).message)); }
         }}>{t("导出 Markdown")}</button>
-        <button onClick={() => { setExportNote({ noteId: noteMenu.note.id, folderId: noteMenu.note.folderId, anchor: noteMenu.anchor }); setNoteMenu(null); }}>{t("导出 ZIP（含附件）")}</button>
+        <button onClick={() => { if(noteMenu.note.storage==="local"){setLocalPanel({noteId:noteMenu.note.id});setNoteMenu(null);return;}setExportNote({ noteId: noteMenu.note.id, folderId: noteMenu.note.folderId, anchor: noteMenu.anchor }); setNoteMenu(null); }}>{t("导出 ZIP（含附件）")}</button>
         {selectedId === noteMenu.note.id && <button onClick={() => { setNoteMenu(null); window.dispatchEvent(new Event("uranus-print-note")); }}>{t("打印 / 保存为 PDF")}</button>}
         <hr /><button className="danger" disabled={menuBusy} onClick={() => void manageNote("delete")}>{t("移入最近删除")}</button>
       </>}

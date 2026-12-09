@@ -1,3 +1,4 @@
+import { utf8ByteLength } from "./binary";
 import { contentSchemaVersionSchema, CURRENT_SCHEMA_VERSION } from "./schemaVersion";
 import { z } from "zod";
 import { supportsSchema, SCHEMA_FEATURE } from "./schemaVersion";
@@ -42,7 +43,7 @@ export type DerivedContent = {
   attachmentIds: string[];
 };
 
-const bytes = (value: string) => new TextEncoder().encode(value).byteLength;
+const bytes = utf8ByteLength;
 export const normalizeSearch = (value: string) => value.normalize("NFKC").toLowerCase();
 
 function safeLink(value: unknown): boolean {

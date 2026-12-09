@@ -5,7 +5,7 @@ import { activateIdentity, identity } from "../../src/state/identity";
 import { cacheBaselineUnsafe, clearNoteCache, readConfirmedNote, rememberListVersions, resetNoteCacheIdentity, beginCacheWrite, confirmCacheWrite, setCacheEnabled, type CacheTransport } from "../../src/state/noteCache";
 import { clearStoredCache, loadCache, makeEntry, storeCache } from "../../src/state/noteCacheStore";
 import { putDraft, getDraft } from "../../src/state/drafts";
-const note = (revision = 1, id = 1, text = "hello"): NoteDetail => ({ id, folderId: 1, title: text, snippet: text, revision, contentSchemaVersion: 1, content: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, pinned: false, starred: false, deletedAt: null, createdAt: 1, updatedAt: 1 });
+const note = (revision = 1, id = 1, text = "hello"): NoteDetail => ({ storage: "remote", id, folderId: 1, title: text, snippet: text, revision, contentSchemaVersion: 1, content: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text }] }] }, pinned: false, starred: false, deletedAt: null, createdAt: 1, updatedAt: 1 });
 const response = (n = note(), startedAt = Date.now()) => ({ status: 200 as const, note: n, etag: `"${n.revision}"`, representationVersion: "1", startedAt });
 const network = () => vi.fn<CacheTransport>(async () => response());
 async function seed(n = note()) { const stamp = (await loadCache("a", n.id, false)).barrier; await storeCache(makeEntry("a", n, Date.now(), '"old"', "1"), stamp, "read", () => true); }

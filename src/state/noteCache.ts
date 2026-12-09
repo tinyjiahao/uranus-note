@@ -95,6 +95,7 @@ export async function beginCacheWrite(id?: number) {
   return ticket;
 }
 export async function confirmCacheWrite(note: NoteDetail, ticket: Awaited<ReturnType<typeof beginCacheWrite>>, startedAt: number) {
+  if(note.storage!=="remote"){entries.delete(note.id);return;}
   current(); if (!identityMatches(ticket.owner) || generation !== ticket.generation || !owner.userId) return;
   const item = runtime(note.id);
   if (item.entry && item.entry.revision > note.revision) return;
@@ -173,6 +174,8 @@ async function read(id: number, transport: CacheTransport, signal: AbortSignal, 
   }
   let note = response.status === 304 ? candidate!.note : response.note!;
   if (!note || note.id !== id) throw new Error("Invalid note response");
+  if (note.storage === "local") { entries.delete(id); return note; }
+  if (note.storage !== "remote") throw new Error("Unsupported note storage");
   if (!baseline && candidate && note.revision < candidate.revision) {
     item.unsafe = true;
     response = await fetch(null); check();

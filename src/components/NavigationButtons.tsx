@@ -1,3 +1,4 @@
+import { persistBeforeNavigation } from "../local/runtime";
 import { useLayoutEffect, useSyncExternalStore } from "react";
 import { useLocation, useNavigate, useNavigationType } from "react-router";
 import { ChevronLeft, ChevronRight } from "lucide-react";
@@ -21,7 +22,7 @@ export function NavigationButtons() {
   return <span className="app-navigation">
     {([-1, 1] as const).map(delta => <button key={delta} aria-label={t(delta < 0 ? "回退" : "前进")} title={t(delta < 0 ? "回退" : "前进")} disabled={!state.stack[state.pos + delta]} onClick={() => {
       const target = state.pos + delta, entry = state.stack[target];
-      if (entry) navigate(entry.url, { state: { uranusHistoryMove: target } });
+      if (entry) void persistBeforeNavigation(()=>navigate(entry.url, { state: { uranusHistoryMove: target } }));
     }}>{delta < 0 ? <ChevronLeft /> : <ChevronRight />}</button>)}
   </span>;
 }

@@ -10,14 +10,14 @@ export type ParsedMarkdown = { blocks: ContentNode[]; pending: PendingImage[] };
 
 const BLOCK_RE = /^(#{1,6}\s|>\s?|```|[-*+]\s|\d+\.\s|[-*+]\s\[[ xX]\]\s|(-{3,}|\*{3,}|_{3,})\s*$|\|.*\|)/;
 
-export function parseMarkdownPaste(text: string): ParsedMarkdown | null {
+export function parseMarkdownPaste(text: string, force=false): ParsedMarkdown | null {
   const trimmed = text.replace(/\r\n?/g, "\n").trim();
-  if (trimmed.length < 3 || !trimmed.includes("\n")) return null;
+  if (!force && (trimmed.length < 3 || !trimmed.includes("\n"))) return null;
   if (/^[{[]/.test(trimmed) && !/^\[(?:[^\]]+)\]\(/.test(trimmed)) return null;
   const withoutDestinations = trimmed.replace(/!?\[[^\]]*\]\((?:https?:\/\/|mailto:)[^\s)]+\)/gi, "").replace(/```[\s\S]*?```/g, "");
   if (/https?:\/\/\S+/i.test(withoutDestinations)) return null;
   const lines = trimmed.split("\n");
-  if (!lines.some(line => BLOCK_RE.test(line))) return null;
+  if (!force && !lines.some(line => BLOCK_RE.test(line))) return null;
   const pending: PendingImage[] = [], blocks: ContentNode[] = [];
   let i = 0;
   while (i < lines.length) {

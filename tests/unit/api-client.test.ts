@@ -30,6 +30,7 @@ it.each(["caller", "account"] as const)("cancels a notes request when the %s can
 
 it("lets fetch set multipart headers while retaining CSRF and cookies", async () => {
   const fetchMock = vi.fn(async (_path: unknown, init?: RequestInit) => {
+    if(_path==="/api/notes/1")return Response.json({id:1,storage:"remote"});
     expect(new Headers(init?.headers).has("Content-Type")).toBe(false);
     expect(new Headers(init?.headers).get("X-CSRF-Token")).toBe("test-csrf");
     expect(init?.credentials).toBe("same-origin");
@@ -39,7 +40,7 @@ it("lets fetch set multipart headers while retaining CSRF and cookies", async ()
   });
   vi.stubGlobal("fetch", fetchMock); setCsrfToken("test-csrf");
   await uploadAttachment(1, new File(["test"], "test.png", { type: "image/png" }));
-  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(fetchMock).toHaveBeenCalledTimes(2);
 });
 
 it("still sends JSON requests with the JSON content type", async () => {

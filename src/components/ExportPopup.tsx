@@ -1,3 +1,4 @@
+import { localDatabase } from "../local/runtime";
 import { t, useLocale } from "../state/locale";
 import { useEffect, useRef, useState } from "react";
 import type { ContentNode } from "../../shared/dto";
@@ -32,7 +33,7 @@ export function ExportPopup({ noteId, folderId, anchor, close, localContent }: {
       let done = 0;
       for (const id of ids) {
         abort.signal.throwIfAborted(); if (!identityMatches(expected)) throw new Error(t("账号已变化，已取消导出"));
-        const note = await getNote(id, abort.signal), content = localContent(id) ?? note.content;
+        const note = await getNote(id, abort.signal), content = localContent(id) ?? (note.storage==="local"?(await localDatabase.read(id))?.content:note.content);if(!content)throw new Error(t("此浏览器没有该笔记的本机内容"));
         const name = safeFileName(validateAndDeriveContent(content).title, `uranus-note-${id}`);
         const prefix = scope === "current" ? "" : `${name}-${id}/`;
         setProgress(t("正在导出 {0}/{1}：{2}", ++done, ids.size, name));

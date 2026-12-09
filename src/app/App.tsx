@@ -1,3 +1,4 @@
+import { installLocalSessionGuard } from "../local/runtime";
 import { t, useLocale } from "../state/locale";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
@@ -73,6 +74,7 @@ function ProtectedWorkspace() {
 export function App() {
   useLocale();
   useEffect(installSessionActivity, []);
+  useEffect(installLocalSessionGuard, []);
   const client = useQueryClient();
   const navigate = useNavigate();
   useEffect(() => {

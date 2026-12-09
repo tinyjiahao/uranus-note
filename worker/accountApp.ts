@@ -12,7 +12,7 @@ import { authenticateAccount, changeAccountEmail, changeAccountPassword, registe
 import { issueAccountSession, readAccountSession, revokeAccountSession, renewAccountSession } from "./services/accountSessions";
 import { MAX_REMEMBERED_ACCOUNTS, rememberedAccounts, writeRememberedAccounts } from "./services/rememberedAccounts";
 import { businessWrite } from "./services/businessWrite";
-import { getJob } from "./services/maintenance";
+import { getJob, getJobTargets } from "./services/maintenance";
 import { folderRoutes } from "./routes/folders";
 import { noteRoutes } from "./routes/notes";
 import { attachmentRoutes } from "./routes/attachments";
@@ -183,10 +183,14 @@ accountApp.get("/api/operations/:id", async (c) => {
   return c.json(row);
 });
 accountApp.get("/api/maintenance/jobs/:id", async (c) => c.json(await getJob(c.env.DB, c.req.param("id"), c.get("accountSession"))));
+accountApp.get("/api/maintenance/jobs/:id/targets", async c => c.json(await getJobTargets(c.env.DB,c.req.param("id"),Number(c.req.query("cursor") ?? 0),Number(c.req.query("limit") ?? 50),c.get("accountSession"))));
 accountApp.post("/api/maintenance/jobs/:id/retry", async (c) => {
   const session = c.get("accountSession")!;
   await getJob(c.env.DB, c.req.param("id"), session);
-  await businessWrite(c.env.DB, session, [c.env.DB.prepare("UPDATE uranus_maintenance_jobs SET status='queued',attempt=0,next_attempt_at=?,last_error_code=NULL,updated_at=? WHERE id=? AND user_id=? AND status='failed'")
+  await businessWrite(c.env.DB, session, [
+    c.env.DB.prepare("UPDATE uranus_maintenance_jobs SET status='queued',attempt=0,next_attempt_at=?,last_error_code=NULL WHERE id IN (SELECT child_job_id FROM uranus_maintenance_job_targets WHERE job_id=? AND user_id=? AND status='failed') AND status='failed'").bind(Date.now(),c.req.param("id"),session.user.id),
+    c.env.DB.prepare("UPDATE uranus_maintenance_job_targets SET status='queued',error_code=NULL WHERE job_id=? AND user_id=? AND status='failed'").bind(c.req.param("id"),session.user.id),
+    c.env.DB.prepare("UPDATE uranus_maintenance_jobs SET status='queued',attempt=0,next_attempt_at=?,last_error_code=NULL,updated_at=? WHERE id=? AND user_id=? AND status='failed'")
     .bind(Date.now(), Date.now(), c.req.param("id"), session.user.id)]);
   return c.json(await getJob(c.env.DB, c.req.param("id"), session));
 });

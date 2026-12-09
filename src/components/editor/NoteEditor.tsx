@@ -1,3 +1,4 @@
+import { useAttachmentUrl } from "../../local/resources";
 import { t, useLocale } from "../../state/locale";
 import { useReadingPosition } from "./useReadingPosition";
 import { ColoredHighlight, TextColor, TextColorsPopup } from "./textColors";
@@ -260,6 +261,7 @@ function alignText(editor: Editor, alignment: "left" | "center" | "right") {
 }
 
 function ResizableImageNode({ node, updateAttributes, editor, getPos, selected }: NodeViewProps) {
+  const resourceUrl=useAttachmentUrl(String(node.attrs.src));
   useLocale();
   const [preview, setPreview] = useState(false);
   const initial = typeof node.attrs.width === "number" ? node.attrs.width : undefined;
@@ -278,7 +280,7 @@ function ResizableImageNode({ node, updateAttributes, editor, getPos, selected }
     if (!editor.isEditable) return; event.preventDefault(); event.stopPropagation(); openMenu(pointAnchor(event.currentTarget as HTMLElement, event.clientX, event.clientY));
   }}>
     <span className="image-frame" draggable data-drag-handle contentEditable={false}>
-    <img draggable={false} loading="lazy" decoding="async" src={String(node.attrs.src)} data-attachment-id={String(node.attrs.attachmentId ?? "")} alt={String(node.attrs.alt ?? "")} style={width ? { width } : undefined} onClick={() => {
+    <img draggable={false} loading="lazy" decoding="async" src={resourceUrl} data-attachment-id={String(node.attrs.attachmentId ?? "")} alt={String(node.attrs.alt ?? "")} style={width ? { width } : undefined} onClick={() => {
       const pos = getPos(); if (typeof pos === "number") editor.commands.setNodeSelection(pos);
     }} title={t("双击放大图片")} onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); setPreview(true); }} />
     {editor.isEditable && <button className="image-resize-handle" aria-label={t("调整图片宽度")} onPointerDown={(event) => {
@@ -306,7 +308,7 @@ function ResizableImageNode({ node, updateAttributes, editor, getPos, selected }
       window.addEventListener("pointermove", move); window.addEventListener("pointerup", stop); window.addEventListener("pointercancel", cancel); window.addEventListener("blur", cancel); window.addEventListener("keydown", key);
     }} />}
     {editor.isEditable && selected && <button className="image-menu-button" aria-label={t("图片操作")} aria-haspopup="dialog" onMouseDown={event => event.preventDefault()} onClick={event => openMenu(event.currentTarget)}>•••</button>}
-    {preview && <ImagePreview src={String(node.attrs.src)} alt={String(node.attrs.alt ?? "")} close={() => setPreview(false)} />}
+    {preview && resourceUrl && <ImagePreview src={resourceUrl} alt={String(node.attrs.alt ?? "")} close={() => setPreview(false)} />}
     </span>
   </NodeViewWrapper>;
 }
@@ -444,7 +446,7 @@ function NoteEditorView({ note, readingUserId, onChange, onFlush, onPersistLocal
       setEditorError("");
       callbacks.current.onChange(joinNoteTitle(titleNode.current, instance.getJSON() as ContentNode));
     },
-    onBlur: () => { void callbacks.current.onPersistLocal(); },
+    onBlur: () => { void callbacks.current.onPersistLocal().catch(()=>{}); },
   }), [extensions, initialParts]);
   const editor = useEditor(options);
   const contentRef = useReadingPosition(readingUserId, note.id, !!editor);
@@ -550,7 +552,7 @@ function NoteEditorView({ note, readingUserId, onChange, onFlush, onPersistLocal
     editor.view.dom.addEventListener("uranus-table-picker", picker); editor.view.dom.addEventListener("keydown", keyboard);
     return () => { editor.view.dom.removeEventListener("uranus-table-picker", picker); editor.view.dom.removeEventListener("keydown", keyboard); };
   }, [editor]);
-  useEffect(() => () => { void onFlush(); }, []);
+  useEffect(() => () => { void onFlush().catch(()=>{}); }, []);
   useEffect(() => () => onUploadState?.(false), [onUploadState]);
   useEffect(() => {
     if (!editor) return;
@@ -768,6 +770,10 @@ function NoteEditorView({ note, readingUserId, onChange, onFlush, onPersistLocal
       }
     } catch (error) { event.preventDefault(); setEditorError((error as Error).message); return true; }
 
+    if (/data-(?:attachment-id|id)=["']local-/.test(html) && note.storage!=="local" || /data-(?:attachment-id|id)=["'](?!local-)[a-zA-Z0-9_-]+/.test(html) && note.storage==="local") {
+      event.preventDefault(); editor.commands.insertContent({type:"text",text:event.clipboardData?.getData("text/plain") || " "});
+      setEditorNotice(t("跨存储粘贴仅保留文字；附件请另行选择文件导入。")); return true;
+    }
     // Our own copy carries attachment-bearing HTML; prefer it over the PNG file so size/alignment survive.
     const files = /data-attachment-id=/.test(html) ? [] : Array.from(event.clipboardData?.files ?? []).filter(file => file.type.startsWith("image/"));
     // File-only clipboard data produces an empty Fragment, whose JSON is null.
@@ -865,7 +871,7 @@ function NoteEditorView({ note, readingUserId, onChange, onFlush, onPersistLocal
         onChange(joinNoteTitle(titleNode.current, editor.getJSON() as ContentNode));
       }}
       onFocus={() => setTitleFocused(true)}
-      onBlur={() => { setTitleFocused(false); void onPersistLocal(); }}
+      onBlur={() => { setTitleFocused(false); void onPersistLocal().catch(()=>{}); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing) return;
         if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); editor.commands.focus("start"); }

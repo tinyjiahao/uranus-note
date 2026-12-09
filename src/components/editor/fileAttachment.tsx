@@ -1,3 +1,4 @@
+import { downloadLocalAttachment } from "../../local/resources";
 import { t, useLocale } from "../../state/locale";
 import { Extension, Node, type Editor } from "@tiptap/core";
 import { closeHistory } from "@tiptap/pm/history";
@@ -74,7 +75,7 @@ function FileCard({ node, selected, editor, getPos }: NodeViewProps) {
     </button>
     {anchor && <Popup anchor={anchor} title={t("附件操作")} autoFocus={keyboardOpen} positionAnchor={anchor.closest<HTMLElement>(".file-attachment")} placement="top" className="attachment-actions-popup" close={() => setAnchor(null)}>
       <div className="attachment-actions" role="group" aria-label={t("附件操作工具栏")}>
-        <a className="attachment-action" aria-label={t("下载附件")} title={t("下载附件")} data-file-download href={`/api/attachments/${encodeURIComponent(String(node.attrs.attachmentId))}`} download={String(node.attrs.fileName)}><Download aria-hidden="true" /><span>{t("下载")}</span></a>
+        <a className="attachment-action" aria-label={t("下载附件")} title={t("下载附件")} data-file-download onClick={event=>{const id=String(node.attrs.attachmentId);if(id.startsWith("local-")){event.preventDefault();void downloadLocalAttachment(id,String(node.attrs.fileName));}}} href={`/api/attachments/${encodeURIComponent(String(node.attrs.attachmentId))}`} download={String(node.attrs.fileName)}><Download aria-hidden="true" /><span>{t("下载")}</span></a>
         {isPreviewable(mime) && <button type="button" className="attachment-action" title={t("预览附件")} aria-label={t("预览附件：{0}", String(node.attrs.fileName))} onClick={() => { setAnchor(null); openAttachmentPreview({ id: String(node.attrs.attachmentId), name: String(node.attrs.fileName), mime, size: Number(node.attrs.size) }); }}><Eye aria-hidden="true" /><span>{t("预览")}</span></button>}
         {editable && <><span className="attachment-action-divider" aria-hidden="true" />
           <button type="button" className="attachment-action" title={t("转为行内附件（可与文字同行）")} aria-label={t("转为行内附件")} onClick={() => { const pos = getPos(); setAnchor(null); if (typeof pos === "number") { editor.commands.setNodeSelection(pos); fileToInline(editor); } }}><TextCursorInput aria-hidden="true" /><span>{t("行内")}</span></button>
@@ -196,7 +197,7 @@ function InlineFileView({ node, selected, editor, getPos }: NodeViewProps) {
     }}><Icon aria-hidden="true" /><span title={name}>{name}</span></button>
     {anchor && <Popup anchor={anchor} title={t("附件操作")} autoFocus={keyboardOpen} placement="top" className="attachment-actions-popup" close={() => setAnchor(null)}>
       <div className="attachment-actions" role="group" aria-label={t("附件操作工具栏")}>
-        <a className="attachment-action" aria-label={t("下载附件")} title={t("下载附件")} data-file-download href={`/api/attachments/${encodeURIComponent(String(node.attrs.attachmentId))}`} download={name}><Download aria-hidden="true" /><span>{t("下载")}</span></a>
+        <a className="attachment-action" aria-label={t("下载附件")} title={t("下载附件")} data-file-download onClick={event=>{const id=String(node.attrs.attachmentId);if(id.startsWith("local-")){event.preventDefault();void downloadLocalAttachment(id,String(node.attrs.fileName));}}} href={`/api/attachments/${encodeURIComponent(String(node.attrs.attachmentId))}`} download={name}><Download aria-hidden="true" /><span>{t("下载")}</span></a>
         {isPreviewable(mime) && <button type="button" className="attachment-action" title={t("预览附件")} aria-label={t("预览附件：{0}", name)} onClick={() => { setAnchor(null); openAttachmentPreview({ id: String(node.attrs.attachmentId), name, mime, size: Number(node.attrs.size) }); }}><Eye aria-hidden="true" /><span>{t("预览")}</span></button>}
         {editable && <><span className="attachment-action-divider" aria-hidden="true" />
           <button type="button" className="attachment-action" title={t("转为独立附件（单独一行）")} aria-label={t("转为独立附件")} onClick={() => { const pos = getPos(); setAnchor(null); if (typeof pos === "number") { editor.commands.setNodeSelection(pos); inlineToFile(editor); } }}><Rows3 aria-hidden="true" /><span>{t("独立")}</span></button>

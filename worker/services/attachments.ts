@@ -1,3 +1,4 @@
+import { resourceStorage } from "./localMetadata";
 import { ApiError } from "../lib/http";
 import { randomId, requestHash, sha256 } from "../lib/crypto";
 import { existingOperation, validateOperationId } from "./operations";
@@ -22,6 +23,7 @@ async function rowById(db: D1Database, id: string, session?: AccountSession): Pr
 }
 
 export async function uploadAttachment(db: D1Database, bucket: R2Bucket, noteId: number, operationId: string, file: File, session?: AccountSession) {
+  if (await resourceStorage(db,"note",noteId,session) !== "remote") throw new ApiError(409,"LOCAL_CONTENT","Local content cannot be uploaded");
   validateOperationId(operationId);
   if (!Object.hasOwn(MIME_EXTENSIONS, file.type)) throw new ApiError(415, "UNSUPPORTED_MEDIA_TYPE", "仅支持图片、PDF、docx/xlsx/pptx、ZIP、TXT、Markdown 和 CSV");
   if (file.size > MAX_FILE_BYTES) throw new ApiError(413, "ATTACHMENT_TOO_LARGE", "附件超过 10,000,000 字节限制");
@@ -96,6 +98,7 @@ export async function deleteAttachment(db: D1Database, bucket: R2Bucket, id: str
 }
 
 export async function copyAttachment(db: D1Database, bucket: R2Bucket, sourceId: string, targetNoteId: number, operationId: string, session?: AccountSession) {
+  if (await resourceStorage(db,"note",targetNoteId,session) !== "remote") throw new ApiError(409,"LOCAL_CONTENT","Local content cannot be uploaded");
   validateOperationId(operationId);
   const source = await rowById(db, sourceId, session);
   await getNote(db, targetNoteId, session);

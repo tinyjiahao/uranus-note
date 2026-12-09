@@ -4,6 +4,8 @@
 
 ## 需求基线
 
+- v13 最终需求清单见 `doc/plans/plan_v13.md` §0，本地实施与未完成发布验收见 `doc/implementation/implementation-v13.md`：正文仅存此浏览器，上传标题仅取顶部投影，空标题不得回退正文，摘要不上云。本机权威库与 v11 缓存/草稿隔离，保留数据升级；编辑序号、事务版本检查和写入租约同时约束正文与元数据队列，接管先收敛在途请求。完整分卷备份/恢复为 P0（ZIP32 store-only，单卷 50 MB/2,000 条目）；local 不参与自动过期清理，按固定目标、逐篇完成凭据及本机删除屏障清理，孤立导出只需同账号有效认证。纯本机交互按 §8.1 受控校验/续期，不以笔记 touch 保活，强制锁定保护未落盘缓冲；无正文设备不能改标题。允许追加 storage 和删除任务目标/结果迁移，零新增依赖，发布按有数据风险流程执行；P0/P1 与验收以该文为准。
+
 - v12 需求见 `doc/plans/plan_v12.md`，实现与验收见 `doc/implementation/implementation-v12.md`：版本按 `created_at DESC, id DESC` 排序与保留；标题索引仅账号隔离内存态、十分钟有效、最多 50 页，超限回退服务端搜索；链接标题按现有 20 ID 上限分批；导航仅标签页内存。零新增依赖、API、schema、迁移、IndexedDB 或 Service Worker。实际表头在 tbody 首行；按用户最新要求取消 70dvh 局部限高，表格自然展开；NodeView 优先使用 ScrollTimeline 驱动真实表头位移，不支持时回退外层 CSS 变量及同步滚动事件；尺寸变化合帧处理，实现编辑区滚动吸顶并限制在表格内，保留横向列对齐，打印禁用位移。
 
 - v11 缓存需求见 `doc/plans/plan_v11.md`：TanStack Query + 独立 IndexedDB 正文缓存，revision 校验及 60 秒有效期，缓存与未同步草稿严格分离；条件请求先鉴权，旧响应不得回退版本或跨账号写回。零新增依赖、schema 与迁移，不增加离线编辑或 Service Worker；v11 不包含列表持久缓存、列表 ETag 或额外列表版本号，不为缓存新增数据库写入。本地实现与自动化验证见 `doc/implementation/implementation-v11.md`；真实 Safari/iOS、IME 和跨设备验收单独记录。

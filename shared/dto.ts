@@ -8,6 +8,7 @@ export type ContentNode = {
 };
 
 export type NoteListItem = {
+  storage: import("./localNotes").NoteStorage;
   searchMatch?: { source: "title" | "body"; text: string; ranges: [number, number][]; normalized: true; before?: boolean; after?: boolean };
   id: number;
   folderId: number;
@@ -29,6 +30,7 @@ export type NoteDetail = NoteListItem & {
 };
 
 export type FolderDto = {
+  storage: import("./localNotes").NoteStorage;
   id: number;
   name: string;
   systemKey: "default" | null;

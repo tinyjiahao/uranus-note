@@ -32,3 +32,5 @@ export function afterActiveRequest(userId: string, renew: () => Promise<number>)
 }
 
 export function waitForSessionActivity() { return pending ?? Promise.resolve(); }
+
+export const hasRecentInteraction = () => document.visibilityState === "visible" && lastInteraction > 0 && Date.now()-lastInteraction < 60000;

@@ -1,3 +1,4 @@
+import { localErrorMessage } from "../local/errors";
 import { useSyncExternalStore } from "react";
 import { english } from "./messages";
 
@@ -25,6 +26,7 @@ export function setLocale(next: Locale) {
 }
 
 export function t(message: string, ...values: unknown[]): string {
+  message=localErrorMessage(message);
   const localized = locale === "en" && Object.hasOwn(english, message) ? english[message]! : message;
   return values.length ? localized.replace(/\{(\d+)\}/g, (_, index) => String(values[Number(index)])) : localized;
 }

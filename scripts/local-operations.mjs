@@ -6,7 +6,7 @@ import { parseEnv } from "node:util";
 import { getPlatformProxy, unstable_splitSqlQuery } from "wrangler";
 import { initializeDefaultAccount } from "../worker/services/initializeAccount.ts";
 
-const tables = ["uranus_users", "uranus_folders", "uranus_notes", "uranus_note_search", "uranus_note_versions", "uranus_attachments", "uranus_attachment_refs", "uranus_operations", "uranus_maintenance_jobs", "uranus_account_state"];
+const tables = ["uranus_users", "uranus_folders", "uranus_notes", "uranus_note_search", "uranus_note_versions", "uranus_attachments", "uranus_attachment_refs", "uranus_operations", "uranus_maintenance_jobs", "uranus_maintenance_job_targets", "uranus_account_state"];
 const digest = value => createHash("sha256").update(value).digest("hex");
 const root = new URL("../", import.meta.url).pathname;
 const keyPath = resolve(process.env.URANUS_BACKUP_KEY_FILE || join(root, ".wrangler/backup.key"));
@@ -48,7 +48,7 @@ export async function backup(db, bucket, destination) {
   };
   for (const table of tables) {
     // Pre-v6 snapshots legitimately lack account tables; all older tables are required.
-    if (["uranus_users", "uranus_account_state"].includes(table) && !await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(table).first()) {
+    if (["uranus_users", "uranus_account_state", "uranus_maintenance_job_targets"].includes(table) && !await db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").bind(table).first()) {
       manifest.counts[table] = 0;
       continue;
     }
@@ -130,7 +130,7 @@ export async function restore(db, bucket, source) {
     statements.push(db.prepare("INSERT INTO uranus_restore_batches(backup_id,batch_id,checksum,entity,created_at) VALUES(?,?,?,?,?)").bind(backupId, file.file, file.sha256, file.table || "attachment_bytes", Date.now()));
     await db.batch(statements);
   }
-  for (const table of tables) if ((await db.prepare("SELECT COUNT(*) AS count FROM " + table).first()).count !== manifest.counts[table]) throw new Error("RESTORE_COUNT_MISMATCH");
+  for (const table of tables) if ((await db.prepare("SELECT COUNT(*) AS count FROM " + table).first()).count !== (manifest.counts[table] ?? 0)) throw new Error("RESTORE_COUNT_MISMATCH");
   const foreignKeys = (await db.prepare("PRAGMA foreign_key_check").all()).results.filter(row => row.table.startsWith("uranus_"));
   if (foreignKeys.length) throw new Error("RESTORE_FOREIGN_KEY_FAILURE");
   await db.prepare("UPDATE uranus_runtime_state SET mode='frozen' WHERE id=1 AND maintenance_id=?").bind(maintenanceId).run();

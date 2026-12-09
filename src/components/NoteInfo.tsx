@@ -1,3 +1,5 @@
+import { localDatabase } from "../local/runtime";
+import { localStats } from "../local/stats";
 import { getLocale, t, useLocale } from "../state/locale";
 import { useQuery } from "@tanstack/react-query";
 import { Braces, CheckSquare, FileSymlink, Heading, Image as ImageIcon, Link2, Paperclip, Pilcrow, Table2, Tag } from "lucide-react";
@@ -22,8 +24,9 @@ const size = (value: { count: number; size: number }) => t("{0} 个 · {1}", val
 export function NoteInfo({ userId, note, folder, localContent, anchor, close }: { userId: string; note: NoteListItem; folder?: FolderDto | undefined; localContent?: (() => ContentNode | undefined) | undefined; anchor: PopupAnchor; close: () => void }) {
   useLocale();
   const detail = useQuery({ queryKey: ["user", userId, "note", note.id], queryFn: () => getNote(note.id) });
-  const stats = useQuery({ queryKey: ["user", userId, "note", note.id, "stats"], queryFn: () => getNoteStats(note.id), staleTime: 0, gcTime: 0 });
-  const content = localContent?.() ?? detail.data?.content;
+  const stats = useQuery({ queryKey: ["user", userId, "note", note.id, "stats"], queryFn: () => note.storage==="local"?localStats(note.id):getNoteStats(note.id), staleTime: 0, gcTime: 0 });
+  const local=useQuery({queryKey:["user",userId,"local-info",note.id],enabled:note.storage==="local",queryFn:async()=>await localDatabase.read(note.id) ?? null});
+  const content = localContent?.() ?? (note.storage==="local"?local.data?.content:detail.data?.content);
   const summary = useMemo(() => content ? computeContentStats(content) : null, [content]);
   const meta = detail.data ?? note;
   const states = [meta.pinned && t("已置顶"), meta.starred && t("已加星标"), meta.deletedAt && t("最近删除")].filter(Boolean) as string[];
@@ -36,7 +39,7 @@ export function NoteInfo({ userId, note, folder, localContent, anchor, close }: 
   return <Popup anchor={anchor} title={t("笔记信息")} close={close} className="note-info-popup">
     <div className="note-info" role="group" aria-label={t("笔记信息")}>
       {detail.isError && <p role="alert">{t("正文读取失败，部分信息不可用。")}</p>}
-      {!summary && !detail.isError && <p role="status">{t("正在读取…")}</p>}
+      {!summary && !detail.isError && <p role="status">{note.storage==="local" && !local.isPending?t("此浏览器没有该笔记的本机内容"):t("正在读取…")}</p>}
       {summary && <div className="note-info-tiles">
         <Tile label={t("字数")} value={summary.words.toLocaleString()} />
         <Tile label={t("字符（不含空白 {0}）", summary.charactersNoSpace.toLocaleString())} value={summary.characters.toLocaleString()} />

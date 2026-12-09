@@ -1,3 +1,4 @@
+import { useAttachmentUrl, resourceBlob } from "../../local/resources";
 import { t, useLocale } from "../../state/locale";
 import { Node, type Editor } from "@tiptap/core";
 import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tiptap/react";
@@ -13,6 +14,7 @@ import type { AttachmentDto } from "../../api/client";
 const validWidth = (value: unknown) => typeof value === "number" && Number.isInteger(value) && value >= INLINE_IMAGE_MIN_WIDTH && value <= INLINE_IMAGE_MAX_WIDTH ? value : null;
 
 function InlineImageView({ node, editor, getPos, selected, updateAttributes }: NodeViewProps) {
+  const resourceUrl=useAttachmentUrl(String(node.attrs.src));
   useLocale();
   const [preview, setPreview] = useState(false);
   const [width, setWidth] = useState<number | null>(validWidth(node.attrs.width));
@@ -30,7 +32,7 @@ function InlineImageView({ node, editor, getPos, selected, updateAttributes }: N
     if (!editor.isEditable) return; event.preventDefault(); event.stopPropagation(); openMenu(pointAnchor(event.currentTarget as HTMLElement, event.clientX, event.clientY));
   }}>
     {editor.isEditable && <span className="inline-drag-handle" data-drag-handle="" contentEditable={false} aria-hidden="true" title={t("拖动调整位置")} />}
-    <img data-drag-handle="" draggable={false} loading="lazy" decoding="async" src={String(node.attrs.src)} data-attachment-id={String(node.attrs.attachmentId ?? "")} alt={String(node.attrs.alt ?? "")} style={width ? { width, height: "auto" } : undefined} title={t("双击放大图片")} onClick={select}
+    <img data-drag-handle="" draggable={false} loading="lazy" decoding="async" src={resourceUrl} data-attachment-id={String(node.attrs.attachmentId ?? "")} alt={String(node.attrs.alt ?? "")} style={width ? { width, height: "auto" } : undefined} title={t("双击放大图片")} onClick={select}
       onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); setPreview(true); }} />
     {editor.isEditable && <button className="image-resize-handle" aria-label={t("调整图片宽度")} onPointerDown={event => {
       event.preventDefault(); event.stopPropagation();
@@ -56,7 +58,7 @@ function InlineImageView({ node, editor, getPos, selected, updateAttributes }: N
       };
       window.addEventListener("pointermove", move); window.addEventListener("pointerup", stop); window.addEventListener("pointercancel", cancel); window.addEventListener("blur", cancel); window.addEventListener("keydown", key);
     }} />}
-    {preview && <ImagePreview src={String(node.attrs.src)} alt={String(node.attrs.alt ?? "")} close={() => setPreview(false)} />}
+    {preview && resourceUrl && <ImagePreview src={resourceUrl} alt={String(node.attrs.alt ?? "")} close={() => setPreview(false)} />}
   </NodeViewWrapper>;
 }
 
@@ -173,9 +175,7 @@ export function copySelectedImage(editor: Editor) {
 export async function copyImageToClipboard(src: string, html?: string) {
   if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") throw new Error(t("当前浏览器不支持复制图片"));
   const png = (async () => {
-    const response = await fetch(src, { credentials: "same-origin" });
-    if (!response.ok) throw new Error(t("图片读取失败"));
-    const blob = await response.blob();
+    const blob = await resourceBlob(src);
     if (blob.type === "image/png") return blob;
     const bitmap = await createImageBitmap(blob);
     const canvas = document.createElement("canvas"); canvas.width = bitmap.width; canvas.height = bitmap.height;
