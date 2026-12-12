@@ -24,7 +24,7 @@
 部分 Safari 环境缺少 `AbortSignal.any()`。原实现会在发送带取消信号的笔记列表请求前抛错，表现为会话和文件夹已加载、笔记列表加载失败。
 
 - 使用 `AbortController` 转发调用方取消信号，并保留账号切换时的请求取消。请求完成后移除监听。笔记查询和附件字节下载共用这条路径。
-- Cloudflare Web Analytics 脚本曾触发 Safari CSP 警告。该脚本不是笔记应用的运行依赖，项目继续使用同源脚本策略。白屏原因尚未在 Safari 实机确认。
+- Cloudflare Web Analytics 脚本曾触发 Safari CSP 警告。该脚本不是笔记应用的运行依赖。2026-12-12 按用户最新要求调整：`script-src` 放行精确域名 `https://static.cloudflareinsights.com`，让 Cloudflare 自动注入的统计脚本可以加载；它的上报走本站 `/cdn-cgi/rum`，已由 `'self'` 覆盖，不另开放外部连接源，也不加通配符或内联脚本。白屏原因尚未在 Safari 实机确认。
 - 实现与兼容回归见 [client.ts](../../src/api/client.ts) 和 [api-client.test.ts](../../tests/unit/api-client.test.ts)。
 
 ## V10-04 图片预览操作与移动端适配
