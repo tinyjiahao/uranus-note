@@ -1,12 +1,13 @@
 import { isMagicValid, MAX_FILE_BYTES, MIME_EXTENSIONS } from "../../shared/files";
 import type { ContentNode, NoteDetail } from "../../shared/dto";
 import { projectLocalTitle } from "../../shared/localNotes";
+import { localSummary } from "../../shared/localSummary";
 import { validateAndDeriveContent } from "../../shared/content";
 import { releaseBinaryBuffer } from "../../shared/binary";
 import { CURRENT_SCHEMA_VERSION } from "../../shared/schemaVersion";
 
 export const LOCAL_DATABASE = "uranus-local-content";
-export const LOCAL_DATABASE_VERSION = 1;
+export const LOCAL_DATABASE_VERSION = 2;
 export type LocalIdentity = { userId: string; epoch: number; expiresAt: number };
 export type Lease = { userId: string; noteId: number; tabId: string; token: number; expiresAt: number; generation: number };
 export type FieldIntent = { sequence: number; value: string | number | boolean };
@@ -20,12 +21,14 @@ export type LocalDocument = {
 };
 export type LocalAttachment = { userId:string; id:string; noteId:number; preparationId?:string; fileName:string; mime:string; size:number; blob:Blob; createdAt:number; unreferencedAt:number | null };
 export type SnapshotLock = { userId:string; id:"snapshot"; owner:string; generation:string; expiresAt:number };
+/** Display-only text derived from a body. Never archived: a restore derives it again. */
+export type LocalSummaryRecord = { userId: string; noteId: number; text: string };
 export type LocalVersion = {userId:string;id:string;noteId:number;content:ContentNode;contentSchemaVersion:number;title:string;createdAt:number;editSequence:number};
 export type Recovery = {userId:string;id:string;noteId:number;epoch:number;editSequence:number;localRevision:number;generation:number;content:ContentNode;createdAt:number};
 export type StoreName = typeof stores[number];
 type Barrier = { userId: string; noteId: number; generation: number; deleted: boolean; operationId?: string; jobId?: string };
 export type Preparation = { userId: string; id: string; payload: Readonly<{ operation_id: string; folder_id: number; title: string }>; content: ContentNode; contentSchemaVersion: number; createdAt: number; noteId?: number; revision?: number };
-const stores = ["documents", "metadata", "leases", "barriers", "preparations", "versions", "attachments", "recovery", "batches", "locks"] as const;
+const stores = ["documents", "metadata", "leases", "barriers", "preparations", "versions", "attachments", "recovery", "batches", "locks", "summaries"] as const;
 const request = <T>(req: IDBRequest<T>) => new Promise<T>((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error); });
 export class LocalStoreError extends Error { constructor(public code: string) { super(code); } }
 
@@ -68,15 +71,16 @@ export class LocalDatabase {
     if (this.connection) return this.connection;
     if (!this.opening) this.opening = new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open(LOCAL_DATABASE, LOCAL_DATABASE_VERSION);
-      req.onupgradeneeded = () => {
+      req.onupgradeneeded = event => {
         // Append-only schema changes: never clear or recreate existing stores.
         const db = req.result;
         for (const name of stores) if (!db.objectStoreNames.contains(name)) {
-          const keyPath = ["documents", "metadata", "leases", "barriers"].includes(name) ? ["userId", "noteId"] : ["userId", "id"];
+          const keyPath = ["documents", "metadata", "leases", "barriers", "summaries"].includes(name) ? ["userId", "noteId"] : ["userId", "id"];
           const store = db.createObjectStore(name, { keyPath });
           store.createIndex("user", "userId");
           if (["versions", "attachments", "recovery"].includes(name)) store.createIndex("note", ["userId", "noteId"]);
         }
+        if (event.oldVersion < 2) this.backfillSummaries(req);
       };
       let blocked=false;
       req.onblocked = () => {blocked=true;this.opening=undefined;this.notify("LOCAL_DATABASE_BLOCKED");reject(new LocalStoreError("LOCAL_DATABASE_BLOCKED"));};
@@ -90,6 +94,30 @@ export class LocalDatabase {
     return this.opening;
   }
   close() { this.connection?.close(); this.connection = undefined; this.opening = undefined; }
+  /** Version 2 stores a summary beside every body. A summary is derived display
+   * data: a body IDB cannot read or a record it refuses to write is skipped and
+   * derived from its body when read, so neither aborts or rolls back the upgrade. */
+  private backfillSummaries(req: IDBOpenDBRequest) {
+    const tx = req.transaction!;
+    const cursor = tx.objectStore("documents").openCursor();
+    cursor.onerror = event => event.preventDefault();
+    cursor.onsuccess = () => {
+      const row = cursor.result;
+      if (!row) return;
+      const doc = row.value as LocalDocument;
+      try {
+        if (doc?.content) {
+          const put = tx.objectStore("summaries").put({ userId: doc.userId, noteId: doc.noteId, text: localSummary(doc.content) });
+          put.onerror = event => event.preventDefault();
+        }
+      } catch { /* Left to the read-time fallback. */ }
+      try { row.continue(); } catch { /* The transaction already ended. */ }
+    };
+  }
+  private putSummary(tx: IDBTransaction, who: LocalIdentity, noteId: number, content: ContentNode) {
+    const record: LocalSummaryRecord = { userId: who.userId, noteId, text: localSummary(content) };
+    return request(tx.objectStore("summaries").put(record));
+  }
   private async transaction<T>(mode: IDBTransactionMode, fn: (tx: IDBTransaction, who: LocalIdentity) => Promise<T>): Promise<T> {
     const who = this.account(), db = await this.open(); this.account(who);
     const tx = db.transaction([...stores], mode);this.activeTransactions.add(tx);
@@ -126,6 +154,20 @@ export class LocalDatabase {
   async read(noteId: number): Promise<LocalDocument | undefined> {
     return this.transaction("readonly",(tx,who) => request(tx.objectStore("documents").get([who.userId,noteId])));
   }
+  /** The list reads stored summaries and opens a body only when it has none. */
+  async summaries(noteIds: number[]): Promise<Array<{ text: string } | null>> {
+    return this.transaction("readonly", async (tx, who) => {
+      const stored = await Promise.all(noteIds.map(noteId => request<LocalSummaryRecord | undefined>(tx.objectStore("summaries").get([who.userId, noteId]))));
+      const bodies = new Map(await Promise.all(noteIds.filter((_, index) => !stored[index]).map(async noteId => {
+        const doc = await request<LocalDocument | undefined>(tx.objectStore("documents").get([who.userId, noteId])); return [noteId, doc] as const;
+      })));
+      return stored.map((row, index) => {
+        if (row) return { text: row.text };
+        const doc = bodies.get(noteIds[index]!);
+        return doc ? { text: localSummary(doc.content) } : null;
+      });
+    });
+  }
   async prepare(id: string, folderId: number, content: ContentNode, attachments:Array<{id:string;file:File}>=[]): Promise<Preparation> {
     const expected=this.account();
     for(const {id:attachmentId,file} of attachments){if(!/^local-[a-zA-Z0-9_-]+$/.test(attachmentId) || file.size>MAX_FILE_BYTES || !Object.hasOwn(MIME_EXTENSIONS,file.type) || !file.name || file.name.length>255 || /[\p{Cc}\\/]/u.test(file.name) || !isMagicValid(file.type,new Uint8Array(await file.arrayBuffer())))throw new LocalStoreError("LOCAL_ATTACHMENT_INVALID");this.account(expected);}
@@ -160,6 +202,7 @@ export class LocalDatabase {
       await this.references(tx,who,noteId,record.content);
       await request(tx.objectStore("documents").add(record));
       await request(store.put({...prep,noteId,revision}));
+      await this.putSummary(tx,who,noteId,record.content);
     });
   }
   async save(lease: Lease, expectedRevision: number, editSequence: number, content: ContentNode) {
@@ -174,7 +217,7 @@ export class LocalDatabase {
       note.contentSchemaVersion = CURRENT_SCHEMA_VERSION; note.updatedAt = Date.now(); note.needsTouch = editSequence;
       if (note.title !== projection.title) { note.title = projection.title; note.pendingSequence++; note.fields.title = {sequence:note.pendingSequence,value:projection.title}; }
       await this.references(tx,who,note.noteId,note.content);
-      await this.check(tx,who,lease); await request(store.put(note)); return note;
+      await this.check(tx,who,lease); await request(store.put(note)); await this.putSummary(tx,who,note.noteId,note.content); return note;
     });
   }
   async history(noteId: number) {
@@ -209,7 +252,7 @@ export class LocalDatabase {
       await request(versions.add({userId:who.userId,id:protectionId,noteId:note.noteId,content:note.content,contentSchemaVersion:note.contentSchemaVersion,title:note.title,createdAt:Date.now(),editSequence:note.editSequence}));
       note.content=title.content; note.contentSchemaVersion=version.contentSchemaVersion; note.localRevision++; note.editSequence++; note.updatedAt=Date.now(); note.needsTouch=note.editSequence;
       if (note.title !== title.title) { note.title=title.title; note.pendingSequence++; note.fields.title={sequence:note.pendingSequence,value:title.title}; }
-      await request(docs.put(note));
+      await request(docs.put(note)); await this.putSummary(tx,who,note.noteId,note.content);
       const all = await request<Array<{id:string;createdAt:number}>>(versions.index("note").getAll([who.userId,note.noteId]));
       all.sort((a,b)=>b.createdAt-a.createdAt || b.id.localeCompare(a.id));
       // The just-created protection snapshot is retained even on clock ties.
@@ -446,6 +489,7 @@ export class LocalDatabase {
       await request(tx.objectStore("documents").delete([who.userId,noteId]));
       await request(tx.objectStore("metadata").delete([who.userId,noteId]));
       await request(tx.objectStore("leases").delete([who.userId,noteId]));
+      await request(tx.objectStore("summaries").delete([who.userId,noteId]));
     });
   }
 
@@ -459,7 +503,7 @@ export class LocalDatabase {
       if (!prep) throw new LocalStoreError("LOCAL_CREATION_MISMATCH");
       if (prep.noteId) {if(prep.noteId!==lease.noteId)throw new LocalStoreError("LOCAL_CREATION_MISMATCH");return;}
       const doc:LocalDocument={userId:who.userId,noteId:lease.noteId,content:projection.content,contentSchemaVersion:CURRENT_SCHEMA_VERSION,title:projection.title,sourceMetadata:{id:lease.noteId,folderId:prep.payload.folder_id,title:projection.title,pinned:false,starred:false,revision,updatedAt:Date.now(),deletedAt:null},localRevision:1,editSequence:0,updatedAt:Date.now(),serverRevision:revision,pendingSequence:0,acknowledgedSequence:0,needsTouch:0,fields:{}};
-      await request(tx.objectStore("documents").add(doc));
+      await request(tx.objectStore("documents").add(doc)); await this.putSummary(tx,who,lease.noteId,doc.content);
       for (const item of history) await request(tx.objectStore("versions").add({...item,id:crypto.randomUUID(),userId:who.userId,noteId:lease.noteId,editSequence:0}));
       await this.references(tx,who,lease.noteId,doc.content);
       await request(preparations.put({...prep,noteId:lease.noteId,revision}));
@@ -504,7 +548,7 @@ export class LocalDatabase {
       await request(tx.objectStore("barriers").put({userId:who.userId,noteId,generation:(old?.generation ?? 0)+1,deleted:true,operationId:crypto.randomUUID()}));
       for(const name of ["versions","attachments","recovery"] as const){const keys=await request(tx.objectStore(name).index("note").getAllKeys([who.userId,noteId]));for(const key of keys)await request(tx.objectStore(name).delete(key));}
       const preps=await request<Preparation[]>(tx.objectStore("preparations").index("user").getAll(who.userId));for(const prep of preps)if(prep.noteId===noteId)await request(tx.objectStore("preparations").delete([who.userId,prep.id]));
-      for(const name of ["documents","metadata","leases"] as const)await request(tx.objectStore(name).delete([who.userId,noteId]));
+      for(const name of ["documents","metadata","leases","summaries"] as const)await request(tx.objectStore(name).delete([who.userId,noteId]));
     });
   }
 
@@ -519,7 +563,7 @@ export class LocalDatabase {
       await request(versions.add({userId:who.userId,id:protection,noteId:note.noteId,content:note.content,contentSchemaVersion:note.contentSchemaVersion,title:note.title,createdAt:Date.now(),editSequence:note.editSequence}));
       note.content=projection.content;note.contentSchemaVersion=CURRENT_SCHEMA_VERSION;note.localRevision++;note.editSequence=Math.max(note.editSequence+1,recovery.editSequence);note.needsTouch=note.editSequence;note.updatedAt=Date.now();
       if(note.title!==projection.title){note.title=projection.title;note.fields.title={sequence:++note.pendingSequence,value:projection.title};}
-      await request(docs.put(note));await request(recoveries.delete([who.userId,recoveryId]));
+      await request(docs.put(note));await this.putSummary(tx,who,note.noteId,note.content);await request(recoveries.delete([who.userId,recoveryId]));
       const all=await request<LocalVersion[]>(versions.index("note").getAll([who.userId,note.noteId]));all.sort((a,b)=>b.createdAt-a.createdAt || b.id.localeCompare(a.id));for(const item of all.filter(row=>row.id!==protection).slice(49))await request(versions.delete([who.userId,item.id]));
       await this.references(tx,who,note.noteId,note.content);return note;
     });

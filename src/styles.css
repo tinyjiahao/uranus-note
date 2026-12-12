@@ -767,6 +767,7 @@ button, .note-row, .scope-button, .load-more, .folder-row { transition: backgrou
 .note-row { display: flex; align-items: center; gap: 10px; }
 .note-row-main { flex: 1; min-width: 0; display: block; }
 .note-row-title { display: flex; gap: 6px; align-items: center; }
+.note-row-local { display: inline-flex; }
 .note-thumb { flex: 0 0 auto; width: 52px; height: 40px; object-fit: cover; border-radius: 6px; background: var(--panel-soft); }
 
 /* V9-10: slash command menu rendered as an in-editor widget. */
@@ -821,9 +822,15 @@ button, .note-row, .scope-button, .load-more, .folder-row { transition: backgrou
 .prose-editor .note-link.ProseMirror-selectednode { outline: none; background: color-mix(in srgb, var(--accent) 16%, var(--panel)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 55%, var(--line)); }
 @media print { .prose-editor .note-link { display: inline; } .note-link-actions { display: none; } }
 
-.local-save-status { display:flex; align-items:center; gap:1rem; padding:.4rem 1rem; font-size:.8rem; color:var(--muted); border-bottom:1px solid var(--border); }
-.local-save-status button { display:inline-flex; align-items:center; gap:.3rem; margin-left:auto; }
-.local-save-status svg { width:1rem; height:1rem; }
+.local-note-meta { display:flex; flex:0 1 auto; align-items:center; gap:8px; min-width:0; }
+.local-only-icon { display:inline-flex; flex:0 0 auto; color:var(--muted); }
+.local-only-icon svg { width:16px; height:16px; }
+.note-identity:has(> .local-note-meta) { gap:10px; }
+.note-identity:has(> .local-note-meta) > .note-title-host { flex:1 1 90px; }
+.local-save-state { display:flex; flex:0 1 auto; align-items:center; gap:.4rem; min-width:0; }
+.note-identity .local-save-state .save-state { flex:0 1 auto; max-width:100%; margin-right:0; }
+.editor-meta .local-save-retry { display:inline-flex; flex-shrink:0; align-items:center; gap:.3rem; padding:4px 8px; font-size:12px; border:1px solid var(--line); border-radius:6px; background:var(--panel); color:var(--text); }
+.local-save-retry svg { width:1rem; height:1rem; }
 .local-data-panel { width:min(780px,calc(100vw - 24px)); max-height:88dvh; overflow:auto; padding:1.25rem; }
 .local-data-panel header { display:flex; justify-content:space-between; align-items:center; }
 .local-data-panel h2 { margin:0; }
@@ -835,4 +842,4 @@ button, .note-row, .scope-button, .load-more, .folder-row { transition: backgrou
 .local-archive-download { display:flex; flex-wrap:wrap; gap:.7rem; align-items:center; padding:.8rem; border:1px solid var(--border); border-radius:8px; }
 .local-consent { font-size:.85rem; line-height:1.65; }
 .local-consent input { width:auto; }
-@media(max-width:767px) { .local-save-status { gap:.5rem; flex-wrap:wrap; } .local-data-panel { padding:1rem; } }
+@media(max-width:767px) { .local-data-panel { padding:1rem; } }

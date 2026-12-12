@@ -5,6 +5,7 @@ import { purgeLocal, emptyLocalAwareTrash, reconcileDeletion } from "../local/de
 import { getNoteMetadata, localRemove } from "../api/client";
 import { parseMarkdownPaste } from "../components/editor/markdownPaste";
 import { localImportMarkdown } from "../local/import";
+import { useLocalSummary } from "../local/summaries";
 import { markdownToContent } from "../../shared/markdown";
 import { projectLocalTitle } from "../../shared/localNotes";
 import { NavigationButtons, useAppNavigation } from "../components/NavigationButtons";
@@ -12,7 +13,7 @@ import { cacheBaselineUnsafe, acceptCacheBaseline, installCacheNotifications } f
 import { t, useLocale } from "../state/locale";
 import { supportsSchema } from "../../shared/schemaVersion";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { RefreshCw, History, ChevronDown, ChevronLeft, FilePlus2, FileUp, Folder, FolderPlus, LayoutPanelLeft, List, LogOut, Moon, MoreHorizontal, PanelLeftClose, Pin, Search, Settings as SettingsIcon, Star, Sun, Trash2 } from "lucide-react";
+import { RefreshCw, History, ChevronDown, ChevronLeft, FilePlus2, FileUp, Folder, FolderPlus, Laptop, LayoutPanelLeft, List, LogOut, Moon, MoreHorizontal, PanelLeftClose, Pin, Search, Settings as SettingsIcon, Star, Sun, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router";
 import type { NoteDetail, NoteListItem } from "../../shared/dto";
@@ -435,7 +436,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
         <ScopeButton active={scope.kind === "starred"} icon={<Star />} label={t("已加星标")} onClick={() => chooseScope({ kind: "starred" })} />
         <ScopeButton active={scope.kind === "trash"} icon={<Trash2 />} label={t("最近删除")} onClick={() => chooseScope({ kind: "trash" })} />
         <div className="nav-heading"><span>{t("文件夹")}</span><button aria-label={t("新建文件夹")} onClick={() => setFolderDialog({ kind: "create" })}><FolderPlus /></button></div>
-        {folders.data?.map((folder) => <div className="folder-row" key={folder.id}><ScopeButton active={scope.kind === "folder" && scope.folderId === folder.id} icon={<Folder />} label={`${folder.storage==="local"?"▣ ":""}${folder.name} (${folder.noteCount})`} onClick={() => chooseScope({ kind: "folder", folderId: folder.id })} /><button className="folder-menu" aria-label={t("管理 {0}", folder.name)} aria-haspopup="dialog" onClick={() => setFolderDialog({ kind: "manage", folder })}><MoreHorizontal /></button></div>)}
+        {folders.data?.map((folder) => <div className="folder-row" key={folder.id}><ScopeButton active={scope.kind === "folder" && scope.folderId === folder.id} icon={folder.storage==="local"?<Laptop />:<Folder />} label={`${folder.name} (${folder.noteCount})`} ariaLabel={folder.storage==="local"?t("本机笔记本 {0}",`${folder.name} (${folder.noteCount})`):undefined} onClick={() => chooseScope({ kind: "folder", folderId: folder.id })} /><button className="folder-menu" aria-label={t("管理 {0}", folder.name)} aria-haspopup="dialog" onClick={() => setFolderDialog({ kind: "manage", folder })}><MoreHorizontal /></button></div>)}
       </nav>
     </aside>}
 
@@ -470,8 +471,8 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
         {scope.kind !== "none" && notes.isLoading && <div className="empty-state" role="status">{t("正在加载笔记…")}</div>}
         {(search === debouncedSearch ? noteItems : []).map((note) => <div key={note.id} className="note-row-wrapper" data-note-id={note.id} onContextMenu={event => { event.preventDefault(); openNoteMenu(note, pointAnchor(event.currentTarget, event.clientX, event.clientY)); }} onKeyDown={event => { if (!event.nativeEvent.isComposing && event.shiftKey && event.key === "F10") { event.preventDefault(); openNoteMenu(note, event.currentTarget.querySelector<HTMLElement>(".note-row-more")!); } }}>
           <button className={`note-row ${selectedId === note.id ? "active" : ""}`} onClick={() => { rememberList(); void persistBeforeNavigation(()=>navigate(`/notes/${note.id}`)); }}>
-          <span className="note-row-main"><span className="note-row-title"><strong>{note.title || t("未命名笔记")}</strong>{note.pinned && <Pin className="tiny" />}{note.starred && <Star className="tiny filled" />}</span>
-          {note.storage==="local" ? <p>{t("正文保存在此浏览器")}</p> : note.searchMatch ? <p><SearchSnippet match={note.searchMatch} /></p> : note.snippet.trim() !== note.title.trim() ? <p>{note.snippet || t("暂无内容")}</p> : !note.title && <p>{t("暂无内容")}</p>}<time title={new Date(sort.by === "created_at" ? note.createdAt : note.updatedAt).toLocaleString()}>{sort.by === "created_at" ? t("创建") : t("更新")} · {noteTime(sort.by === "created_at" ? note.createdAt : note.updatedAt)}</time></span>
+          <span className="note-row-main"><span className="note-row-title"><strong>{note.title || t("未命名笔记")}</strong>{note.pinned && <Pin className="tiny" />}{note.starred && <Star className="tiny filled" />}{note.storage==="local" && <span className="note-row-local" role="img" aria-label={t("本机笔记本")}><Laptop className="tiny" /></span>}</span>
+          {note.storage==="local" ? <LocalRowSummary note={note} /> : note.searchMatch ? <p><SearchSnippet match={note.searchMatch} /></p> : note.snippet.trim() !== note.title.trim() ? <p>{note.snippet || t("暂无内容")}</p> : !note.title && <p>{t("暂无内容")}</p>}<time title={new Date(sort.by === "created_at" ? note.createdAt : note.updatedAt).toLocaleString()}>{sort.by === "created_at" ? t("创建") : t("更新")} · {noteTime(sort.by === "created_at" ? note.createdAt : note.updatedAt)}</time></span>
           {note.storage==="remote" && note.thumbnailAttachmentId && <img className="note-thumb" src={`/api/attachments/${encodeURIComponent(note.thumbnailAttachmentId)}`} alt="" loading="lazy" decoding="async" onError={event => { event.currentTarget.style.display = "none"; }} />}
           </button><button className="note-row-more" aria-label={t("管理笔记：{0}", note.title || t("未命名笔记"))} aria-haspopup="dialog" aria-expanded={noteMenu?.note.id === note.id} onClick={event => openNoteMenu(note, event.currentTarget)}><MoreHorizontal /></button>
         </div>)}
@@ -483,7 +484,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
 
     <section className="editor-panel">
       {!selectedNote && <header className="editor-meta"><NavigationButtons /></header>}
-      {selectedNote?.storage==="local" ? <LocalNotePane note={selectedNote} userId={user.id} folders={folders.data ?? []} onBack={()=>navigate("/")} onMenu={anchor=>openNoteMenu(selectedNote,anchor,true)} onMetadata={async patch=>{await localMetadata(await getNoteMetadata(selectedNote.id),patch);await queryClient.invalidateQueries({queryKey:["user",user.id,"notes"]});}} /> : selectedNote ? <>
+      {selectedNote?.storage==="local" ? <LocalNotePane key={selectedNote.id} note={selectedNote} userId={user.id} folders={folders.data ?? []} onBack={()=>navigate("/")} onMenu={anchor=>openNoteMenu(selectedNote,anchor,true)} onMetadata={async patch=>{await localMetadata(await getNoteMetadata(selectedNote.id),patch);await queryClient.invalidateQueries({queryKey:["user",user.id,"notes"]});}} /> : selectedNote ? <>
         <header className="editor-meta">
           <NavigationButtons />
           <button className="back-to-list" aria-label={t("返回笔记列表")} onClick={() => backToList(selectedNote)}><ChevronLeft /></button>
@@ -557,6 +558,16 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   </main>;
 }
 
+// The summary of a local note is read from this browser's own copy and never uploaded.
+function LocalRowSummary({ note }: { note: NoteListItem }) {
+  const summary = useLocalSummary(note.id);
+  if (note.searchMatch) return <p><SearchSnippet match={note.searchMatch} /></p>;
+  if (summary === undefined) return <p />;
+  if (summary === null) return <p>{t("此浏览器没有本机内容")}</p>;
+  if (!summary.text.trim()) return note.title ? null : <p>{t("暂无内容")}</p>;
+  return <p>{summary.text}</p>;
+}
+
 function SearchSnippet({ match }: { match: NonNullable<NoteListItem["searchMatch"]> }) {
   useLocale();
   const points = Array.from(match.text);
@@ -567,7 +578,7 @@ function SearchSnippet({ match }: { match: NonNullable<NoteListItem["searchMatch
   return <>{match.source === "title" ? t("标题") : t("正文")}：{match.before ? "…" : ""}{parts}{match.after ? "…" : ""}</>;
 }
 
-function ScopeButton({ active, icon, label, onClick }: { active: boolean; icon: React.ReactNode; label: string; onClick: () => void }) {
+function ScopeButton({ active, icon, label, onClick, ariaLabel }: { active: boolean; icon: React.ReactNode; label: string; onClick: () => void; ariaLabel?: string | undefined }) {
   useLocale();
-  return <button className={`scope-button ${active ? "active" : ""}`} onClick={onClick}>{icon}<span>{label}</span></button>;
+  return <button className={`scope-button ${active ? "active" : ""}`} aria-label={ariaLabel} onClick={onClick}>{icon}<span>{label}</span></button>;
 }

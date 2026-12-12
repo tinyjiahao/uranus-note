@@ -1,6 +1,6 @@
 import { IDBFactory, IDBObjectStore, IDBKeyRange } from "fake-indexeddb";
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
-import { LocalDatabase, type LocalIdentity } from "../../src/local/database";
+import { LocalDatabase, LOCAL_DATABASE_VERSION, type LocalIdentity } from "../../src/local/database";
 import { LocalNoteSaveQueue } from "../../src/local/saveQueue";
 import { projectLocalTitle, normalizeLocalTitle } from "../../shared/localNotes";
 const doc = (title: string, body = "private body") => ({type:"doc",content:[{type:"paragraph",content:title ? [{type:"text",text:title}] : []},{type:"paragraph",content:[{type:"text",text:body}]}]});
@@ -81,10 +81,10 @@ it("metadata-only changes never manufacture an empty authoritative document",asy
 });
 it("keeps old data through an aborted upgrade and refuses to downgrade a newer database",async()=>{
   await seed();db.close();
-  await new Promise<void>(resolve=>{const upgrade=indexedDB.open("uranus-local-content",2);upgrade.onupgradeneeded=()=>{upgrade.result.createObjectStore("temporary");upgrade.transaction!.abort();};upgrade.onerror=()=>resolve();});
+  await new Promise<void>(resolve=>{const upgrade=indexedDB.open("uranus-local-content",LOCAL_DATABASE_VERSION+1);upgrade.onupgradeneeded=()=>{upgrade.result.createObjectStore("temporary");upgrade.transaction!.abort();};upgrade.onerror=()=>resolve();});
   db=new LocalDatabase(()=>who);expect((await db.read(12))?.title).toBe("Title");let notified="";
   const old=new LocalDatabase(()=>who,code=>{notified=code;});await old.open();
-  const newer=await new Promise<IDBDatabase>((resolve,reject)=>{const upgrade=indexedDB.open("uranus-local-content",2);upgrade.onupgradeneeded=()=>upgrade.result.createObjectStore("added");upgrade.onsuccess=()=>resolve(upgrade.result);upgrade.onerror=()=>reject(upgrade.error);});
+  const newer=await new Promise<IDBDatabase>((resolve,reject)=>{const upgrade=indexedDB.open("uranus-local-content",LOCAL_DATABASE_VERSION+1);upgrade.onupgradeneeded=()=>upgrade.result.createObjectStore("added");upgrade.onsuccess=()=>resolve(upgrade.result);upgrade.onerror=()=>reject(upgrade.error);});
   expect(notified).toBe("LOCAL_DATABASE_UPGRADE");await expect(old.read(12)).rejects.toMatchObject({code:"LOCAL_DATABASE_UPGRADE"});
   const legacy=new LocalDatabase(()=>who);await expect(legacy.read(12)).rejects.toMatchObject({name:"VersionError"});
   const row=await new Promise<{title:string}>(resolve=>{const req=newer.transaction("documents").objectStore("documents").get(["a",12]);req.onsuccess=()=>resolve(req.result);});expect(row.title).toBe("Title");newer.close();old.close();legacy.close();
@@ -128,4 +128,120 @@ it("pins multi-step workflow gaps and open cursors to their original identity ep
   who={userId:"b",epoch:2,expiresAt:Date.now()+3600000};
   expect(()=>scoped.putBatch({id:"old-import",kind:"restore"})).toThrow("LOCAL_IDENTITY_LOCKED");await expect(scan.next()).rejects.toMatchObject({code:"LOCAL_IDENTITY_LOCKED"});expect(await db.batchRecord("old-import")).toBeUndefined();
   who={userId:"a",epoch:3,expiresAt:Date.now()+3600000};expect(()=>scoped.assertActive()).toThrow("LOCAL_IDENTITY_LOCKED");expect((await db.read(12))?.title).toBe("Title");
+});
+
+// Structure version 2 keeps a display-only summary beside every body.
+// A browser still on version 1: the same ten stores, and no summaries.
+async function version1Browser(seedRecords:(tx:IDBTransaction)=>void) {
+  await new Promise<void>((resolve,reject)=>{
+    const req=indexedDB.open("uranus-local-content",1);
+    req.onupgradeneeded=()=>{
+      for(const name of ["documents","metadata","leases","barriers","preparations","versions","attachments","recovery","batches","locks"]){
+        if(req.result.objectStoreNames.contains(name))continue;
+        const store=req.result.createObjectStore(name,{keyPath:["documents","metadata","leases","barriers"].includes(name)?["userId","noteId"]:["userId","id"]});
+        store.createIndex("user","userId");if(["versions","attachments","recovery"].includes(name))store.createIndex("note",["userId","noteId"]);
+      }
+      seedRecords(req.transaction!);
+    };
+    req.onsuccess=()=>{req.result.close();resolve();};req.onerror=()=>reject(req.error);
+  });
+}
+const legacyDocument={userId:"a",noteId:12,title:"Legacy title",content:doc("Legacy title","LEGACY SUMMARY LINE"),contentSchemaVersion:15,localRevision:4,editSequence:9,updatedAt:1,serverRevision:2,pendingSequence:1,acknowledgedSequence:0,needsTouch:9,fields:{title:{sequence:1,value:"Legacy title"}}};
+function raw<T>(run:(database:IDBDatabase)=>Promise<T>|T):Promise<T> {
+  return new Promise<T>((resolve,reject)=>{
+    const req=indexedDB.open("uranus-local-content");
+    req.onsuccess=()=>{const database=req.result;database.onversionchange=()=>database.close();let work:Promise<T>;try{work=Promise.resolve(run(database));}catch(error){database.close();reject(error);return;}work.then(value=>{database.close();resolve(value);},error=>{database.close();reject(error);});};
+    req.onerror=()=>reject(req.error);
+  });
+}
+const get=<T>(database:IDBDatabase,store:string,key:IDBValidKey)=>new Promise<T|undefined>((resolve,reject)=>{const req=database.transaction(store).objectStore(store).get(key);req.onsuccess=()=>resolve(req.result as T|undefined);req.onerror=()=>reject(req.error);});
+// Records which stores each lookup opens.
+function opened() {
+  const original=IDBObjectStore.prototype.get,names:string[]=[];
+  vi.spyOn(IDBObjectStore.prototype,"get").mockImplementation(function(this:IDBObjectStore,...args:Parameters<IDBObjectStore["get"]>){names.push(this.name);return original.apply(this,args);});
+  return names;
+}
+it("stores each summary beside its body, so list reads never open the body",async()=>{
+  const lease=await seed();
+  expect(await db.summaries([12,999])).toEqual([{text:"private body"},null]);
+  const names=opened();
+  expect(await db.summaries([12,999])).toEqual([{text:"private body"},null]);
+  // Only an id without a stored summary is looked up in the bodies.
+  expect(names).toEqual(["summaries","summaries","documents"]);vi.restoreAllMocks();
+  await db.save(lease,1,1,doc("Title","edited body"));expect(await db.summaries([12])).toEqual([{text:"edited body"}]);
+  await db.save(lease,2,2,doc("Only a title",""));expect(await db.summaries([12])).toEqual([{text:""}]);
+  who=null;await expect(db.summaries([12])).rejects.toMatchObject({code:"LOCAL_IDENTITY_LOCKED"});
+  who={userId:"b",epoch:2,expiresAt:Date.now()+60000};expect(await db.summaries([12])).toEqual([null]);
+});
+it("history restore, recovery and archive restore keep the stored summary in step",async()=>{
+  const lease=await seed();await db.save(lease,1,1,doc("Title","second body"));
+  const capture=db.captureRecovery(lease,2,2,doc("Title","recovered body"));await capture.commit();await db.recover(lease,capture.record.id);
+  expect(await db.summaries([12])).toEqual([{text:"recovered body"}]);
+  await db.snapshot(lease,"history-1",true);await db.save(lease,3,3,doc("Title","fourth body"));
+  expect(await db.summaries([12])).toEqual([{text:"fourth body"}]);
+  await db.restore(lease,"history-1","protection",4);expect(await db.summaries([12])).toEqual([{text:"recovered body"}]);
+  await db.prepare("restore-op",1,doc("placeholder"));const restored=await db.lease(77,"tab-a");
+  await db.installRestored(restored,"restore-op",1,doc("Archived","restored body"),[]);expect(await db.summaries([77])).toEqual([{text:"restored body"}]);
+});
+it("removing a note's local data removes its summary",async()=>{
+  const lease=await seed();await db.release(lease);await db.barrier(12,"delete-op");await db.bindDeletion(12,"delete-op","job");
+  await db.cleanup(12,{operationId:"delete-op",jobId:"job",status:"succeeded",completedAt:1,noteId:12},"job");expect(await db.summaries([12])).toEqual([null]);
+  await db.prepare("second",1,doc("Second"));await db.finishCreation("second",13,1);await db.release(await db.lease(13,"tab-a"));
+  await db.deleteBrowserCopy(13);expect(await db.summaries([12,13])).toEqual([null,null]);
+});
+it("summarises a body on demand when it has no stored summary",async()=>{
+  await seed();await raw(database=>database.transaction("summaries","readwrite").objectStore("summaries").delete(["a",12]));
+  const names=opened();
+  expect(await db.summaries([12])).toEqual([{text:"private body"}]);expect(names).toEqual(["summaries","documents"]);
+});
+it("upgrading a version 1 browser keeps every record and stores summaries for existing bodies",async()=>{
+  await version1Browser(tx=>{
+    void tx.objectStore("documents").add(legacyDocument);
+    void tx.objectStore("versions").add({userId:"a",id:"history",noteId:12,content:doc("Legacy title","OLDER VERSION BODY"),contentSchemaVersion:15,title:"Legacy title",createdAt:1,editSequence:3});
+    void tx.objectStore("attachments").add({userId:"a",id:"local-file",noteId:12,fileName:"secret.txt",mime:"text/plain",size:7,blob:new Blob(["private"],{type:"text/plain"}),createdAt:1,unreferencedAt:null});
+    void tx.objectStore("leases").add({userId:"a",noteId:12,tabId:"old-tab",token:3,expiresAt:0,generation:0});
+  });
+  expect(LOCAL_DATABASE_VERSION).toBe(2);
+  const kept=await db.read(12);expect(kept?.content).toEqual(legacyDocument.content);expect(kept?.fields).toEqual(legacyDocument.fields);
+  expect(await raw(database=>database.version)).toBe(2);expect(await raw(database=>Array.from(database.objectStoreNames))).toContain("summaries");
+  expect(await raw(database=>get(database,"summaries",["a",12]))).toEqual({userId:"a",noteId:12,text:"LEGACY SUMMARY LINE"});
+  const names=opened();expect(await db.summaries([12])).toEqual([{text:"LEGACY SUMMARY LINE"}]);expect(names).toEqual(["summaries"]);vi.restoreAllMocks();
+  expect((await db.history(12)).map(item=>item.id)).toEqual(["history"]);expect(await (await db.attachment("local-file")).blob.text()).toBe("private");
+  const lease=await db.lease(12,"new-tab",true);await db.save(lease,4,10,doc("Legacy title","edited after the upgrade"));expect(await db.summaries([12])).toEqual([{text:"edited after the upgrade"}]);
+});
+it("keeps the upgrade when a summary write fails asynchronously, as on a full disk",async()=>{
+  await version1Browser(tx=>{void tx.objectStore("documents").add(legacyDocument);});
+  // A duplicate add fails as a request error, after the call has returned.
+  const add=IDBObjectStore.prototype.add,write=IDBObjectStore.prototype.put;
+  const put=vi.spyOn(IDBObjectStore.prototype,"put").mockImplementation(function(this:IDBObjectStore,...args:Parameters<IDBObjectStore["put"]>){
+    if(this.name!=="summaries")return write.apply(this,args);
+    add.apply(this,args);return add.apply(this,args);
+  });
+  expect((await db.read(12))?.title).toBe("Legacy title");put.mockRestore();
+  expect(await raw(database=>database.version)).toBe(2);expect(await db.summaries([12])).toEqual([{text:"LEGACY SUMMARY LINE"}]);
+  const lease=await db.lease(12,"new-tab",true);await db.save(lease,4,10,doc("Legacy title","saved after a refused summary"));
+  expect(await raw(database=>get(database,"summaries",["a",12]))).toEqual({userId:"a",noteId:12,text:"saved after a refused summary"});
+});
+it("keeps the upgrade when the existing bodies cannot be read at all",async()=>{
+  await version1Browser(tx=>{void tx.objectStore("documents").add(legacyDocument);});
+  // The walk over the bodies fails as a request error after it has started.
+  const add=IDBObjectStore.prototype.add,put=IDBObjectStore.prototype.put,walk=IDBObjectStore.prototype.openCursor;
+  const open=vi.spyOn(IDBObjectStore.prototype,"openCursor").mockImplementation(function(this:IDBObjectStore,...args:Parameters<IDBObjectStore["openCursor"]>){
+    if(this.name!=="documents")return walk.apply(this,args);
+    put.call(this,legacyDocument);return add.call(this,legacyDocument) as unknown as IDBRequest<IDBCursorWithValue|null>;
+  });
+  expect((await db.read(12))?.title).toBe("Legacy title");open.mockRestore();
+  expect(await raw(database=>database.version)).toBe(2);
+  expect(await raw(database=>get(database,"summaries",["a",12]))).toBeUndefined();expect(await db.summaries([12])).toEqual([{text:"LEGACY SUMMARY LINE"}]);
+});
+it("skips a summary that cannot be written during the upgrade without failing it",async()=>{
+  await version1Browser(tx=>{void tx.objectStore("documents").add(legacyDocument);});
+  const write=IDBObjectStore.prototype.put;
+  const put=vi.spyOn(IDBObjectStore.prototype,"put").mockImplementation(function(this:IDBObjectStore,...args:Parameters<IDBObjectStore["put"]>){
+    if(this.name==="summaries")throw new DOMException("full","QuotaExceededError");
+    return write.apply(this,args);
+  });
+  expect((await db.read(12))?.title).toBe("Legacy title");put.mockRestore();
+  expect(await raw(database=>database.version)).toBe(2);
+  expect(await raw(database=>get(database,"summaries",["a",12]))).toBeUndefined();expect(await db.summaries([12])).toEqual([{text:"LEGACY SUMMARY LINE"}]);
 });

@@ -77,6 +77,7 @@ export class LocalController {
   async persist() {
     await this.queue?.persist();
     this.document=await localDatabase.read(this.metadata.id);localActivity();
+    if(typeof window!=="undefined")window.dispatchEvent(new CustomEvent("uranus-local-saved",{detail:{noteId:this.metadata.id}}));
     this.titleMismatch=!!this.document && !this.document.fields.title && this.document.title!==this.metadata.title;
     if(this.lease)await localDatabase.snapshot(this.lease,crypto.randomUUID()).catch(()=>{this.error="LOCAL_HISTORY_FAILED";});
     if(this.lease && Date.now()-this.lastCollection>3600000){this.lastCollection=Date.now();await localDatabase.collectAttachments(this.lease).catch(()=>{});}
