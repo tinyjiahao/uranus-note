@@ -843,3 +843,15 @@ button, .note-row, .scope-button, .load-more, .folder-row { transition: backgrou
 .local-consent { font-size:.85rem; line-height:1.65; }
 .local-consent input { width:auto; }
 @media(max-width:767px) { .local-data-panel { padding:1rem; } }
+
+/* Copying a local note to a cloud notebook (plan_v14). The dialog reuses the folder dialog. */
+.copy-dialog > div.copy-dialog-progress, .copy-dialog > div.copy-dialog-missed { display: block; }
+.copy-dialog p.copy-dialog-notice, .copy-dialog .copy-dialog-progress p { color: var(--text); font-size: 13px; line-height: 1.6; }
+.copy-dialog p.copy-dialog-outcome { color: var(--text); font-size: 14px; font-weight: 600; }
+.copy-dialog .copy-dialog-missed ul { margin: 0; padding-left: 20px; font-size: 13px; }
+.copy-dialog .copy-dialog-missed li { overflow-wrap: anywhere; }
+.copy-dialog progress { width: 100%; height: 6px; accent-color: var(--accent); }
+.object-popup-content > button:disabled { cursor: not-allowed; }
+.object-popup-content > button small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; }
+.copy-dialog label.local-consent { flex-direction: row; align-items: flex-start; gap: 10px; font-weight: 400; cursor: pointer; }
+.copy-dialog label.local-consent input { flex: none; width: auto; margin: 4px 0 0; }

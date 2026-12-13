@@ -143,14 +143,15 @@ export const getNote = async (id: number, signal?: AbortSignal, options: CacheRe
 export const createNote = (folderId?: number) => request<NoteDetail>("/api/notes", {
   method: "POST", body: JSON.stringify({ operation_id: uuidv7(), ...(folderId ? { folder_id: folderId } : {}), content_schema_version: CURRENT_SCHEMA_VERSION }),
 });
-export const createNoteWithContent = async (folderId: number, content: Record<string, unknown>) => {if(await isLocalFolder(folderId))throw new Error("LOCAL_COPY_REQUIRES_LOCAL_FLOW");return request<NoteDetail>("/api/notes", {
-  method: "POST", body: JSON.stringify({ operation_id: uuidv7(), folder_id: folderId, content_schema_version: CURRENT_SCHEMA_VERSION, content }),
-});};
+// `operationId` lets a caller replay exactly one operation after a lost response (plan_v14 §6.3); the default stays a fresh id.
+export const createNoteWithContent = async (folderId: number, content: Record<string, unknown>, operationId = uuidv7(), signal?: AbortSignal) => {if(await isLocalFolder(folderId))throw new Error("LOCAL_COPY_REQUIRES_LOCAL_FLOW");const note=await request<NoteDetail>("/api/notes", {
+  method: "POST", signal: signal ?? null, body: JSON.stringify({ operation_id: operationId, folder_id: folderId, content_schema_version: CURRENT_SCHEMA_VERSION, content }),
+});rememberStorage(note);return note;};
 export type NotePatch = { content?: Record<string, unknown>; folder_id?: number; pinned?: boolean; starred?: boolean };
-export const patchNote = async (id: number, revision: number, patch: NotePatch, keepalive = false, operationId = uuidv7()) => {if(await isLocalNote(id))throw new Error("LOCAL_CONTENT_REQUIRES_LOCAL_QUEUE");return request<{ note: NoteDetail; operation_id: string; applied_revision: number }>(`/api/notes/${id}`, {
-  method: "PATCH", keepalive, body: JSON.stringify({ operation_id: operationId, expected_revision: revision, content_schema_version: CURRENT_SCHEMA_VERSION, ...patch }),
+export const patchNote = async (id: number, revision: number, patch: NotePatch, keepalive = false, operationId = uuidv7(), signal?: AbortSignal) => {if(await isLocalNote(id))throw new Error("LOCAL_CONTENT_REQUIRES_LOCAL_QUEUE");return request<{ note: NoteDetail; operation_id: string; applied_revision: number }>(`/api/notes/${id}`, {
+  method: "PATCH", keepalive, signal: signal ?? null, body: JSON.stringify({ operation_id: operationId, expected_revision: revision, content_schema_version: CURRENT_SCHEMA_VERSION, ...patch }),
 });};
-export const removeNote = (id: number, revision: number) => request<NoteDetail>(`/api/notes/${id}`, { method: "DELETE", body: JSON.stringify({ operation_id: uuidv7(), expected_revision: revision }) });
+export const removeNote = (id: number, revision: number, signal?: AbortSignal) => request<NoteDetail>(`/api/notes/${id}`, { method: "DELETE", signal: signal ?? null, body: JSON.stringify({ operation_id: uuidv7(), expected_revision: revision }) });
 export const restoreNote = (id: number, revision: number) => request<NoteDetail>(`/api/notes/${id}/restore`, { method: "POST", body: JSON.stringify({ operation_id: uuidv7(), expected_revision: revision }) });
 export const hardDeleteNote = (id: number, revision: number) => request<{ job_id: string; status: string }>(`/api/notes/${id}?hard=1`, { method: "DELETE", body: JSON.stringify({ operation_id: uuidv7(), expected_revision: revision }) });
 export const emptyTrash = () => request<{ job_id: string; status: string }>("/api/notes/empty-trash", { method: "POST", body: JSON.stringify({ operation_id: uuidv7() }) });
@@ -183,13 +184,13 @@ export async function downloadAttachmentBytes(id: string, signal: AbortSignal, b
     return result;
   } finally { stopForwarding(); untrack(); }
 }
-export async function uploadAttachment(noteId: number, file: File): Promise<AttachmentDto> {
+export async function uploadAttachment(noteId: number, file: File, options: { signal?: AbortSignal; operationId?: string } = {}): Promise<AttachmentDto> {
   if(await isLocalNote(noteId))return (await import("../local/runtime")).localUpload(noteId,file);
   const form = new FormData();
   form.set("note_id", String(noteId));
-  form.set("operation_id", uuidv7());
+  form.set("operation_id", options.operationId ?? uuidv7());
   form.set("file", file, file.name);
-  return request<AttachmentDto>("/api/attachments", { method: "POST", body: form });
+  return request<AttachmentDto>("/api/attachments", { method: "POST", body: form, signal: options.signal ?? null });
 }
 export const copyAttachment = async (attachmentId: string, targetNoteId: number) => {const local=await isLocalNote(targetNoteId);if(local!==attachmentId.startsWith("local-"))throw new Error("LOCAL_CROSS_STORAGE_ATTACHMENT");if(local)return (await import("../local/runtime")).localCopy(attachmentId,targetNoteId);return request<AttachmentDto>(`/api/attachments/${encodeURIComponent(attachmentId)}/copy`, {
   method: "POST", body: JSON.stringify({ target_note_id: targetNoteId, operation_id: uuidv7() }),
@@ -205,7 +206,7 @@ export function uuidv7(now = Date.now()): string {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export const getNoteMetadata=async(id:number)=>{const note=await request<NoteDetail>(`/api/notes/${id}`);if(note.storage!=="local" && note.storage!=="remote")throw new Error("LOCAL_CLIENT_UPGRADE_REQUIRED");rememberStorage(note);return note;};
+export const getNoteMetadata=async(id:number,signal?:AbortSignal)=>{const note=await request<NoteDetail>(`/api/notes/${id}`,{signal:signal ?? null});if(note.storage!=="local" && note.storage!=="remote")throw new Error("LOCAL_CLIENT_UPGRADE_REQUIRED");rememberStorage(note);return note;};
 export const createLocalNoteMetadata=(payload:Record<string,unknown>)=>request<NoteDetail>("/api/notes",{method:"POST",headers:localHeaders,body:JSON.stringify(payload)}).then(note=>{rememberStorage(note);return note;});
 export const patchLocalNoteMetadata=async(id:number,payload:Record<string,unknown>)=>{
   try{return await request<{note:NoteDetail;applied_revision:number}>(`/api/notes/${id}`,{method:"PATCH",headers:localHeaders,body:JSON.stringify(payload)});}

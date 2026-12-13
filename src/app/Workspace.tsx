@@ -23,6 +23,8 @@ import { toMarkdown, safeFileName } from "../../shared/markdownExport";
 import { ExportPopup } from "../components/ExportPopup";
 import { NoteInfo } from "../components/NoteInfo";
 import { FolderDialog, type FolderDialogState } from "../components/FolderDialog";
+import { CopyToCloudDialog } from "../components/CopyToCloudDialog";
+import { copyInProgress, settleActiveCopy } from "../local/copyToRemote";
 import { AccountSwitcher } from "../components/AccountSwitcher";
 import { getSession, login, switchAccount } from "../api/client";
 import { Popup, closePopups, pointAnchor, type PopupAnchor } from "../components/Popup";
@@ -74,6 +76,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   const [exportNote, setExportNote] = useState<{ noteId: number; folderId: number; anchor: PopupAnchor } | null>(null);
   const [infoNote, setInfoNote] = useState<{ note: NoteListItem; anchor: PopupAnchor } | null>(null);
   const [folderDialog, setFolderDialog] = useState<FolderDialogState | null>(null);
+  const [copyCloud, setCopyCloud] = useState<NoteListItem | null>(null);
   const [moveMenu, setMoveMenu] = useState(false);
   const [menuBusy, setMenuBusy] = useState(false);
   const undoReturnId = useRef<number | null>(null);
@@ -107,6 +110,8 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
   const [logoutError, setLogoutError] = useState("");
   useEffect(() => () => { for (const queue of queues.current.values()) queue.dispose(); queues.current.clear(); closePopups(); }, []);
   const beforeSensitiveChange = async () => {
+    // A copy to the cloud has to stop, and clean up after itself, while requests are still made as this account.
+    if (copyInProgress() && !(await settleActiveCopy(() => confirm(t("复制到云端正在进行。确定取消复制并删除不完整副本后继续？取消则返回。"))))) throw new Error(t("已取消"));
     await flushLocalControllers();
     if (![...queues.current.values()].some(queue => queue.hasUnsaved())) return;
     if (confirm(t("有未同步修改。确定先同步再继续？取消后可选择放弃或返回。"))) {
@@ -531,6 +536,9 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
     {folderDialog && <FolderDialog state={folderDialog} onClose={() => setFolderDialog(null)}
       onSave={async (name,storage) => { if (folderDialog.kind === "create") await createFolder(name,storage); else await renameFolder(folderDialog.folder.id, name); await queryClient.invalidateQueries({ queryKey: ["user", user.id, "folders"] }); }}
       onDelete={async folder => { await deleteFolder(folder.id); if (scope.folderId === folder.id) setScope({ kind: "trash" }); await queryClient.invalidateQueries(); }} />}
+    {copyCloud && <CopyToCloudDialog note={copyCloud} userId={user.id} folders={folders.data ?? []} close={() => setCopyCloud(null)}
+      open={noteId => { setCopyCloud(null); navigate(`/notes/${noteId}`); }}
+      copied={() => { void queryClient.invalidateQueries({ queryKey: ["user", user.id, "notes"] }); void queryClient.invalidateQueries({ queryKey: ["user", user.id, "folders"] }); }} />}
     {localPanel && <LocalDataPanel folders={folders.data ?? []} noteId={localPanel.noteId} close={()=>setLocalPanel(null)} />}
     {infoNote && <NoteInfo userId={user.id} note={infoNote.note} folder={folders.data?.find(folder => folder.id === infoNote.note.folderId)} localContent={() => queues.current.get(infoNote.note.id)?.localContent()} anchor={infoNote.anchor} close={() => setInfoNote(null)} />}
     {exportNote && <ExportPopup {...exportNote} localContent={id => queues.current.get(id)?.localContent()} close={() => setExportNote(null)} />}
@@ -540,6 +548,7 @@ export function Workspace({ user, defaultDataOwner }: { user: import("../../shar
         <button disabled={menuBusy} onClick={() => void manageNote({ starred: !noteMenu.note.starred })}>{noteMenu.note.starred ? t("取消星标") : t("加星标")}</button>
         <button aria-haspopup="true" disabled={menuBusy} onClick={() => setMoveMenu(true)}>{t("移动到文件夹 ›")}</button>
         <button onClick={() => { setInfoNote({ note: noteMenu.note, anchor: noteMenu.anchor }); setNoteMenu(null); }}>{t("笔记信息")}</button>
+        {noteMenu.note.storage==="local" && <CopyToCloudItem note={noteMenu.note} busy={menuBusy} start={() => { setCopyCloud(noteMenu.note); setNoteMenu(null); }} />}
         {selectedId === noteMenu.note.id && <button onClick={() => { if(noteMenu.note.storage==="local")window.dispatchEvent(new Event("uranus-local-history"));else setVersionsOpen(true); setNoteMenu(null); }}>{t("版本历史")}</button>}
         <button onClick={async () => {
           try {
@@ -566,6 +575,16 @@ function LocalRowSummary({ note }: { note: NoteListItem }) {
   if (summary === null) return <p>{t("此浏览器没有本机内容")}</p>;
   if (!summary.text.trim()) return note.title ? null : <p>{t("暂无内容")}</p>;
   return <p>{summary.text}</p>;
+}
+
+// Copying needs the body, which exists in this browser or not at all (plan_v14 §4.1). The same
+// stored summary the list uses tells whether it is here; it is never sent anywhere.
+function CopyToCloudItem({ note, busy, start }: { note: NoteListItem; busy: boolean; start: () => void }) {
+  useLocale();
+  const summary = useLocalSummary(note.id), absent = summary === null;
+  return <button disabled={busy || absent} title={absent ? t("此浏览器没有该笔记的本机正文，无法复制") : undefined} onClick={start}>
+    {t("复制到云端笔记本…")}{absent && <small>{t("此浏览器没有该笔记的本机正文，无法复制")}</small>}
+  </button>;
 }
 
 function SearchSnippet({ match }: { match: NonNullable<NoteListItem["searchMatch"]> }) {

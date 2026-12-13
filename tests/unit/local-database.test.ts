@@ -245,3 +245,22 @@ it("skips a summary that cannot be written during the upgrade without failing it
   expect(await raw(database=>database.version)).toBe(2);
   expect(await raw(database=>get(database,"summaries",["a",12]))).toBeUndefined();expect(await db.summaries([12])).toEqual([{text:"LEGACY SUMMARY LINE"}]);
 });
+
+it("reads a body and the attachments its current content references together, without writing, for a copy to the cloud", async () => {
+  const lease = await seed();
+  const notes = await db.addAttachment(new Blob(["hello"], { type: "text/plain" }), "notes.txt", lease);
+  const photo = await db.addAttachment(new Blob([new Uint8Array([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a])], { type: "image/png" }), "photo.png", lease);
+  await db.save(lease, 1, 1, { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Title" }] }, { type: "image", attrs: { attachmentId: photo.id, src: `/api/attachments/${photo.id}` } }, { type: "paragraph", content: [{ type: "inlineFile", attrs: { attachmentId: notes.id, fileName: "notes.txt", mime: "text/plain", size: 5 } }] }, { type: "paragraph", content: [{ type: "inlineFile", attrs: { attachmentId: notes.id, fileName: "notes.txt", mime: "text/plain", size: 5 } }] }] });
+  // Kept only by an older snapshot: a copy takes what the current body references, nothing else.
+  const old = await db.addAttachment(new Blob(["old"], { type: "text/plain" }), "old.txt", lease);
+  const source = (await db.copySource(12))!;
+  expect(source.document.title).toBe("Title");
+  expect([...source.attachments.keys()]).toEqual([photo.id, notes.id]);
+  expect(source.attachments.get(notes.id)).toMatchObject({ id: notes.id, noteId: 12, fileName: "notes.txt", mime: "text/plain", size: 5 });
+  expect(await source.attachments.get(notes.id)!.blob.text()).toBe("hello");
+  expect(source.attachments.get(photo.id)?.blob.size).toBe(8);
+  expect(source.attachments.has(old.id)).toBe(false);
+  expect(await db.copySource(999)).toBeUndefined();
+  expect((await db.attachment(notes.id)).unreferencedAt).toBeNull();
+});
+

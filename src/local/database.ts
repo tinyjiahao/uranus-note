@@ -154,6 +154,25 @@ export class LocalDatabase {
   async read(noteId: number): Promise<LocalDocument | undefined> {
     return this.transaction("readonly",(tx,who) => request(tx.objectStore("documents").get([who.userId,noteId])));
   }
+  /** One consistent view of a body and the attachment records its current content references, for a
+   * user-requested copy to the cloud (plan_v14). Read-only: the copy never writes this database.
+   * A referenced record that is gone is reported as `undefined` rather than failing the read. */
+  async copySource(noteId: number) {
+    return this.transaction("readonly", async (tx, who) => {
+      const document = await request<LocalDocument | undefined>(tx.objectStore("documents").get([who.userId, noteId]));
+      if (!document) return undefined;
+      const attachments = new Map<string, LocalAttachment | undefined>();
+      const visit = async (node: ContentNode): Promise<void> => {
+        if (["image", "inlineImage", "fileAttachment", "inlineFile"].includes(node.type ?? "")) {
+          const id = String(node.attrs?.attachmentId ?? "");
+          if (!attachments.has(id)) attachments.set(id, await request<LocalAttachment | undefined>(tx.objectStore("attachments").get([who.userId, id])));
+        }
+        for (const child of node.content ?? []) await visit(child);
+      };
+      await visit(document.content);
+      return { document, attachments };
+    });
+  }
   /** The list reads stored summaries and opens a body only when it has none. */
   async summaries(noteIds: number[]): Promise<Array<{ text: string } | null>> {
     return this.transaction("readonly", async (tx, who) => {
